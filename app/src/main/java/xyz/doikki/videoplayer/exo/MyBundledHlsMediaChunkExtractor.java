@@ -13,6 +13,7 @@ import androidx.media3.extractor.ExtractorOutput;
 import androidx.media3.extractor.PositionHolder;
 import androidx.media3.extractor.mp3.Mp3Extractor;
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor;
+import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.extractor.ts.Ac3Extractor;
 import androidx.media3.extractor.ts.Ac4Extractor;
 import androidx.media3.extractor.ts.AdtsExtractor;
@@ -76,7 +77,11 @@ public class MyBundledHlsMediaChunkExtractor implements HlsMediaChunkExtractor {
         Assertions.checkState(!isReusable());
         Extractor newExtractorInstance;
         if (extractor instanceof WebvttExtractor) {
-            newExtractorInstance = new WebvttExtractor(masterPlaylistFormat.language, timestampAdjuster);
+            newExtractorInstance = new WebvttExtractor(
+                    masterPlaylistFormat.language,
+                    timestampAdjuster,
+                    SubtitleParser.Factory.UNSUPPORTED,
+                    /* parseSubtitlesDuringExtraction= */ false);
         } else if (extractor instanceof AdtsExtractor) {
             newExtractorInstance = new AdtsExtractor();
         } else if (extractor instanceof Ac3Extractor) {

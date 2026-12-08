@@ -9,11 +9,13 @@ import android.animation.ObjectAnimator;
 import android.annotation.SuppressLint;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.graphics.Color;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.provider.Settings;
@@ -28,6 +30,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.constraintlayout.widget.ConstraintLayout;
@@ -127,10 +131,19 @@ public class HomeActivity extends BaseActivity {
 
     boolean useCacheConfig = false;
 
+    private static final String PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK";
+    private static final int REQUEST_CODE_LOCAL_NETWORK = 1001;
+
     @Override
     protected void init() {
         // takagen99: Added to allow read string
         res = getResources();
+
+        if (Build.VERSION.SDK_INT >= 37) {
+            if (ContextCompat.checkSelfPermission(this, PERMISSION_ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, new String[]{PERMISSION_ACCESS_LOCAL_NETWORK}, REQUEST_CODE_LOCAL_NETWORK);
+            }
+        }
 
         EventBus.getDefault().register(this);
         ControlManager.get().startServer();

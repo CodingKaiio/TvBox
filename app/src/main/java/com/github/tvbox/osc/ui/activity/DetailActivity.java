@@ -27,6 +27,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.RequiresApi;
+import androidx.core.content.ContextCompat;
 import androidx.fragment.app.FragmentContainerView;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
@@ -226,7 +227,7 @@ public class DetailActivity extends BaseActivity {
                     }
                 }
             };
-            registerReceiver(mHomeKeyReceiver, new IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS));
+            ContextCompat.registerReceiver(this, mHomeKeyReceiver, new IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS), ContextCompat.RECEIVER_EXPORTED);
         }
     }
 
@@ -1116,6 +1117,11 @@ public class DetailActivity extends BaseActivity {
 
     @Override
     public void onUserLeaveHint() {
+        if (Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0) == 1 && playFragment != null && playFragment.getPlayer() != null && playFragment.getPlayer().isPlaying()) {
+            openBackgroundPlay = true;
+            super.onUserLeaveHint();
+            return;
+        }
         // takagen99 : Additional check for external player
         if (supportsPiPMode() && showPreview && !playFragment.extPlay && Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0) == 2) {
             // 创建一个Intent对象，模拟按下Home键
@@ -1166,8 +1172,8 @@ public class DetailActivity extends BaseActivity {
                 PendingIntent.getBroadcast(
                         DetailActivity.this,
                         actionCode,
-                        new Intent(BROADCAST_ACTION).putExtra("action", actionCode),
-                        0);
+                        new Intent(BROADCAST_ACTION).putExtra("action", actionCode).setPackage(getPackageName()),
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         final Icon icon = Icon.createWithResource(DetailActivity.this, iconResId);
         return (new RemoteAction(icon, title, desc, intent));
     }
@@ -1179,25 +1185,27 @@ public class DetailActivity extends BaseActivity {
      */
     private void registerActionReceiver(boolean isRegister) {
         if (isRegister) {
-            pipActionReceiver = new BroadcastReceiver() {
+            if (pipActionReceiver == null) {
+                pipActionReceiver = new BroadcastReceiver() {
 
-                @Override
-                public void onReceive(Context context, Intent intent) {
-                    if (intent == null || !intent.getAction().equals(BROADCAST_ACTION) || playFragment.getVodController() == null) {
-                        return;
-                    }
+                    @Override
+                    public void onReceive(Context context, Intent intent) {
+                        if (intent == null || !intent.getAction().equals(BROADCAST_ACTION) || playFragment.getVodController() == null) {
+                            return;
+                        }
 
-                    int currentStatus = intent.getIntExtra("action", 1);
-                    if (currentStatus == BROADCAST_ACTION_PREV) {
-                        playFragment.playPrevious();
-                    } else if (currentStatus == BROADCAST_ACTION_PLAYPAUSE) {
-                        playFragment.getVodController().togglePlay();
-                    } else if (currentStatus == BROADCAST_ACTION_NEXT) {
-                        playFragment.playNext(false);
+                        int currentStatus = intent.getIntExtra("action", 1);
+                        if (currentStatus == BROADCAST_ACTION_PREV) {
+                            playFragment.playPrevious();
+                        } else if (currentStatus == BROADCAST_ACTION_PLAYPAUSE) {
+                            playFragment.getVodController().togglePlay();
+                        } else if (currentStatus == BROADCAST_ACTION_NEXT) {
+                            playFragment.playNext(false);
+                        }
                     }
-                }
-            };
-            registerReceiver(pipActionReceiver, new IntentFilter(BROADCAST_ACTION));
+                };
+                ContextCompat.registerReceiver(this, pipActionReceiver, new IntentFilter(BROADCAST_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED);
+            }
 
         } else {
             if (pipActionReceiver != null) {
@@ -1305,7 +1313,7 @@ public class DetailActivity extends BaseActivity {
         if (fullWindows) {
             hideSystemUI(false);
         } else {
-            showSystemUI();
+            hideSystemUI(true);
         }
     }
 

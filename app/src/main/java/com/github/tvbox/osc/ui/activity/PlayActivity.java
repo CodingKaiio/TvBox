@@ -43,6 +43,7 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.core.content.ContextCompat;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.media3.common.Player;
@@ -1241,8 +1242,8 @@ public class PlayActivity extends BaseActivity {
         final PendingIntent intent = PendingIntent.getBroadcast(
                         PlayActivity.this,
                         actionCode,
-                        new Intent(BROADCAST_ACTION).putExtra("action", actionCode),
-                        0);
+                        new Intent(BROADCAST_ACTION).putExtra("action", actionCode).setPackage(getPackageName()),
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         final Icon icon = Icon.createWithResource(PlayActivity.this, iconResId);
         return (new android.app.RemoteAction(icon, title, desc, intent));
     }
@@ -1270,15 +1271,17 @@ public class PlayActivity extends BaseActivity {
                     }
                 }
             };
-            registerReceiver(pipActionReceiver, new IntentFilter(BROADCAST_ACTION));
+            ContextCompat.registerReceiver(this, pipActionReceiver, new IntentFilter(BROADCAST_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED);
 
         } else {
             // Closed playback
             if (onStopCalled) {
                 mVideoView.release();
             }
-            unregisterReceiver(pipActionReceiver);
-            pipActionReceiver = null;
+            if (pipActionReceiver != null) {
+                unregisterReceiver(pipActionReceiver);
+                pipActionReceiver = null;
+            }
         }
     }
 

@@ -54,11 +54,24 @@ public class XWalkUtils {
         return true;
     }
 
+    private static void markXWalkCodeReadOnly(Context context) {
+        String dir = libExtractPath(context);
+        File dexFile = new File(dir, "classes.dex");
+        if (dexFile.exists()) {
+            dexFile.setReadOnly();
+        }
+        File soFile = new File(dir, "libxwalkcore.so");
+        if (soFile.exists()) {
+            soFile.setReadOnly();
+        }
+    }
+
     public static void tryUseXWalk(Context context, XWalkState state) {
         if (!xWalkLibExist(context)) {
             state.ignore();
             return;
         }
+        markXWalkCodeReadOnly(context);
         if (xWalkInitializer == null) {
             xWalkInitializer = new XWalkInitializer(new XWalkInitializer.XWalkInitListener() {
                 @Override
@@ -191,6 +204,7 @@ public class XWalkUtils {
         Method method = cls.getMethod("extractResource", String.class, String.class);
         boolean obj = (boolean) method.invoke(null, apkPath(context), libExtractPath(context));
         if (obj) {
+            markXWalkCodeReadOnly(context);
             Toast.makeText(context, "解压XWalkView运行组件完成!", Toast.LENGTH_LONG).show();
         } else {
             Toast.makeText(context, "解压XWalkView运行组件失败!", Toast.LENGTH_LONG).show();

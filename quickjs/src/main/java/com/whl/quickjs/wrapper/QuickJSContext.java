@@ -19,8 +19,28 @@ public class QuickJSContext {
     };
     private final long currentThreadId;
     private final HashMap<Integer, JSCallFunction> callFunctionMap = new HashMap<>();
+    private final JSObjectCreator creator = new JSObjectCreator() {
+        @Override
+        public JSObject newObject(QuickJSContext context, long pointer) {
+            return new JSObject(context, pointer);
+        }
+
+        @Override
+        public JSArray newArray(QuickJSContext context, long pointer) {
+            return new JSArray(context, pointer);
+        }
+
+        @Override
+        public JSFunction newFunction(QuickJSContext context, long pointer, long thisPointer, int thisPointerTag) {
+            return new JSFunction(context, pointer, thisPointer, thisPointerTag);
+        }
+    };
     private boolean destroyed = false;
     private ModuleLoader moduleLoader;
+
+    public JSObjectCreator getCreator() {
+        return creator;
+    }
 
     private QuickJSContext() {
         try {
@@ -187,19 +207,41 @@ public class QuickJSContext {
     public boolean contains(JSObject jsObj, String key) {
         checkSameThread();
         checkDestroyed();
-        return contains(context, jsObj.getPointer(), key);
+        if (key == null) {
+            return false;
+        }
+        String[] keys = getKeys(jsObj);
+        for (String k : keys) {
+            if (key.equals(k)) {
+                return true;
+            }
+        }
+        return getProperty(context, jsObj.getPointer(), key) != null;
     }
 
     public String[] getKeys(JSObject jsObj) {
         checkSameThread();
         checkDestroyed();
-        return getKeys(context, jsObj.getPointer());
+        Object namesObj = getOwnPropertyNames(context, jsObj.getPointer());
+        if (namesObj instanceof JSArray) {
+            JSArray names = (JSArray) namesObj;
+            int len = names.length();
+            String[] result = new String[len];
+            for (int i = 0; i < len; i++) {
+                Object item = names.get(i);
+                result[i] = item != null ? String.valueOf(item) : "";
+            }
+            names.release();
+            return result;
+        }
+        return new String[0];
     }
 
     public void arrayAdd(JSObject jsObj, Object value) {
         checkSameThread();
         checkDestroyed();
-        arrayAdd(context, jsObj.getPointer(), value);
+        int len = length(context, jsObj.getPointer());
+        set(context, jsObj.getPointer(), value, len);
     }
 
     public Object get(JSObject jsObj, String name) {
@@ -310,17 +352,19 @@ public class QuickJSContext {
         set(context, jsArray.getPointer(), value, index);
     }
 
-    Object call(JSObject func, long objPointer, Object... args) {
+    Object call(JSObject func, long thisPointer, int thisPointerTag, Object... args) {
         checkSameThread();
         checkDestroyed();
 
-        for (Object arg : args) {
-            if (arg instanceof JSCallFunction) {
-                putCallFunction((JSCallFunction) arg);
+        if (args != null) {
+            for (Object arg : args) {
+                if (arg instanceof JSCallFunction) {
+                    putCallFunction((JSCallFunction) arg);
+                }
             }
         }
 
-        return call(context, func.getPointer(), objPointer, args);
+        return call(context, func.getPointer(), thisPointer, thisPointerTag, args);
     }
 
     /**
@@ -374,25 +418,22 @@ public class QuickJSContext {
     }
 
     public Object execute(byte[] code) {
-        return execute(code, UNKNOWN_FILE);
+        return execute(code, UNKNOWN_FILE, "default");
     }
 
     public Object execute(byte[] code, String fileName) {
-        return execute(context, code, fileName, "default");
+        return execute(code, fileName, "default");
     }
 
     public Object gexecute(byte[] code, String moduleExtName) {
-        return execute(context, code, UNKNOWN_FILE, moduleExtName);
+        return execute(code, UNKNOWN_FILE, moduleExtName);
     }
 
     public Object execute(byte[] code, String fileName, String moduleExtName) {
         checkSameThread();
         checkDestroyed();
 
-        if (TextUtils.isEmpty(moduleExtName)) {
-            moduleExtName = "default";
-        }
-        return execute(context, code, fileName, moduleExtName);
+        return execute(context, code);
     }
 
     public Object evaluate(String script) {
@@ -402,21 +443,20 @@ public class QuickJSContext {
     public Object evaluate(String script, String fileName) {
         checkSameThread();
         checkDestroyed();
-        return evaluate(context, script, fileName, "default", false);
+        return evaluate(context, script, fileName);
     }
 
     public Object evaluateModule(String script, String fileName, String moduleExtName) {
         checkSameThread();
         checkDestroyed();
 
-        if (TextUtils.isEmpty(moduleExtName)) {
-            moduleExtName = "default";
-        }
-        return evaluate(context, script, fileName, moduleExtName, true);
+        return evaluateModule(context, script, fileName);
     }
 
     public Object evaluateModule(String script, String fileName) {
-        return evaluate(context, script, fileName, "default", true);
+        checkSameThread();
+        checkDestroyed();
+        return evaluateModule(context, script, fileName);
     }
 
     public Object evaluateModule(String script) {
@@ -444,14 +484,20 @@ public class QuickJSContext {
 
     private native void dumpObjects(long runtime, String fileName);
 
+    private native long getMemoryUsedSize(long runtime);
+
+    private native void setGCThreshold(long runtime, int size);
+
     // context
     private native long createContext(long runtime);
 
-    private native Object evaluate(long context, String script, String fileName, String moduleext_name, boolean isModule);
+    private native Object evaluate(long context, String script, String fileName);
+
+    private native Object evaluateModule(long context, String script, String fileName);
 
     private native JSObject getGlobalObject(long context);
 
-    private native Object call(long context, long func, long thisObj, Object[] args);
+    private native Object call(long context, long func, long thisObj, int thisObjTag, Object[] args);
 
     private native Object getProperty(long context, long objValue, String name);
 
@@ -475,13 +521,9 @@ public class QuickJSContext {
 
     private native byte[] compile(long context, String sourceCode, String fileName, boolean isModule); // Bytecode compile
 
-    private native Object execute(long context, byte[] bytecode, String fileName, String moduleext_name); // Bytecode execute
+    private native Object execute(long context, byte[] bytecode); // Bytecode execute
 
-    private native boolean contains(long context, long objValue, String key);
-
-    private native String[] getKeys(long context, long objValue);
-
-    private native void arrayAdd(long context, long objValue, Object value);
+    private native Object getOwnPropertyNames(long context, long objValue);
 
     // destroy context and runtime
     private native void destroyContext(long context);

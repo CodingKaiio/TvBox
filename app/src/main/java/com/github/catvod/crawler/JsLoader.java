@@ -46,6 +46,10 @@ public class JsLoader {
             File cacheDir = new File(App.getInstance().getCacheDir().getAbsolutePath() + "/catvod_jsapi");
             if (!cacheDir.exists())
                 cacheDir.mkdirs();
+            File jarFile = new File(jar);
+            if (jarFile.exists()) {
+                jarFile.setReadOnly();
+            }
             DexClassLoader classLoader = new DexClassLoader(jar, cacheDir.getAbsolutePath(), null, App.getInstance().getClassLoader());
             // make force wait here, some device async dex load
             int count = 0;
@@ -86,6 +90,9 @@ public class JsLoader {
         try {
             Response response = OkGo.<File>get(jar).execute();
             InputStream is = response.body().byteStream();
+            if (cache.exists()) {
+                cache.delete();
+            }
             OutputStream os = new FileOutputStream(cache);
             try {
                 byte[] buffer = new byte[2048];

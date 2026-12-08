@@ -22,6 +22,7 @@ import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.extractor.mp3.Mp3Extractor;
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor;
+import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.extractor.ts.Ac3Extractor;
 import androidx.media3.extractor.ts.Ac4Extractor;
 import androidx.media3.extractor.ts.AdtsExtractor;
@@ -137,10 +138,13 @@ public final class MyHlsExtractorFactory implements HlsExtractorFactory {
         // Only enable the EMSG TrackOutput if this is the 'variant' track (i.e. the main one) to avoid
         // creating a separate EMSG track for every audio track in a video stream.
         return new FragmentedMp4Extractor(
-                /* flags= */ isFmp4Variant(format) ? FragmentedMp4Extractor.FLAG_ENABLE_EMSG_TRACK : 0,
+                SubtitleParser.Factory.UNSUPPORTED,
+                /* flags= */ (isFmp4Variant(format) ? FragmentedMp4Extractor.FLAG_ENABLE_EMSG_TRACK : 0)
+                        | FragmentedMp4Extractor.FLAG_EMIT_RAW_SUBTITLE_DATA,
                 timestampAdjuster,
                 /* sideloadedTrack= */ null,
-                muxedCaptionFormats != null ? muxedCaptionFormats : Collections.emptyList());
+                muxedCaptionFormats != null ? muxedCaptionFormats : Collections.emptyList(),
+                /* additionalEmsgTrackOutput= */ null);
     }
 
     /**
@@ -235,7 +239,11 @@ public final class MyHlsExtractorFactory implements HlsExtractorFactory {
             TimestampAdjuster timestampAdjuster) {
         switch (fileType) {
             case FileTypes.WEBVTT:
-                return new WebvttExtractor(format.language, timestampAdjuster);
+                return new WebvttExtractor(
+                        format.language,
+                        timestampAdjuster,
+                        SubtitleParser.Factory.UNSUPPORTED,
+                        /* parseSubtitlesDuringExtraction= */ false);
             case FileTypes.ADTS:
                 return new AdtsExtractor();
             case FileTypes.AC3:

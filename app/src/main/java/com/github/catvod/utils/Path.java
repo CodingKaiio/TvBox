@@ -166,6 +166,9 @@ public class Path {
 
     public static File write(File file, byte[] data) {
         try {
+            if (file.exists()) {
+                file.delete();
+            }
             FileOutputStream fos = new FileOutputStream(file);
             fos.write(data);
             fos.flush();
@@ -231,8 +234,9 @@ public class Path {
 
     public static File chmod(File file) {
         try {
-            Process process = Runtime.getRuntime().exec("chmod 777 " + file);
-            process.waitFor();
+            file.setReadable(true, false);
+            file.setExecutable(true, false);
+            file.setReadOnly();
             return file;
         } catch (Exception e) {
             e.printStackTrace();

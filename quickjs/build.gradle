@@ -3,14 +3,22 @@ plugins {
 }
 
 android {
-    compileSdk 34
+    namespace 'com.whl.quickjs.android'
+    compileSdk 37
 
     defaultConfig {
         minSdk 18
-        targetSdk 28
+    }
+
+    testOptions {
+        targetSdk 37
+    }
+
+    lint {
+        targetSdk 37
     }
 }
 
 dependencies {
-    
+
 }

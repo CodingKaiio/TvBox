@@ -29,6 +29,7 @@ import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
 import com.github.tvbox.osc.ui.dialog.AlistDriveDialog;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.dialog.WebdavDialog;
+import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.StorageDriveType;
@@ -41,6 +42,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.hjq.permissions.OnPermissionCallback;
+import com.hjq.permissions.XXPermissions;
 import com.lzy.okgo.OkGo;
 import com.obsez.android.lib.filechooser.ChooserDialog;
 import com.orhanobut.hawk.Hawk;
@@ -136,12 +139,24 @@ public class DriveActivity extends BaseActivity {
                     @Override
                     public void click(StorageDriveType.TYPE value, int pos) {
                         if (value == StorageDriveType.TYPE.LOCAL) {
-                            if (Build.VERSION.SDK_INT >= 23) {
-                                if (App.getInstance().checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-                                    ActivityCompat.requestPermissions(DriveActivity.this,
-                                            new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
-                                    return;
-                                }
+                            if (!XXPermissions.isGranted(DriveActivity.this, DefaultConfig.StoragePermissionGroup())) {
+                                XXPermissions.with(DriveActivity.this)
+                                        .permission(DefaultConfig.StoragePermissionGroup())
+                                        .request(new OnPermissionCallback() {
+                                            @Override
+                                            public void onGranted(java.util.List<String> permissions, boolean all) {
+                                                if (all) {
+                                                    openFilePicker();
+                                                    dialog.dismiss();
+                                                }
+                                            }
+
+                                            @Override
+                                            public void onDenied(java.util.List<String> permissions, boolean never) {
+                                                Toast.makeText(DriveActivity.this, R.string.set_permission_fail1, Toast.LENGTH_SHORT).show();
+                                            }
+                                        });
+                                return;
                             }
                             openFilePicker();
                             dialog.dismiss();

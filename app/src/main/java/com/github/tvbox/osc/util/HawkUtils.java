@@ -1,8 +1,15 @@
 package com.github.tvbox.osc.util;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
+import android.os.Handler;
 
+import androidx.annotation.NonNull;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.Renderer;
+import androidx.media3.exoplayer.audio.AudioRendererEventListener;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
@@ -10,8 +17,10 @@ import com.github.tvbox.osc.base.App;
 import com.github.tvbox.osc.bean.IJKCode;
 import com.orhanobut.hawk.Hawk;
 
+import java.util.ArrayList;
 import java.util.List;
 
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioRenderer;
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory;
 
 public class HawkUtils {
@@ -126,6 +135,7 @@ public class HawkUtils {
      * @param context 上下文
      * @return {@link DefaultRenderersFactory }
      */
+    @SuppressLint("UnsafeOptInUsageError")
     public static DefaultRenderersFactory createExoRendererActualValue(Context context) {
         int renderer = getExoRenderer();
         switch (renderer) {
@@ -133,7 +143,39 @@ public class HawkUtils {
                 return new NextRenderersFactory(context);
             case 0:
             default:
-                return new DefaultRenderersFactory(context);
+                return new DefaultRenderersFactory(context) {
+                    @Override
+                    protected void buildAudioRenderers(
+                            @NonNull Context context,
+                            int extensionRendererMode,
+                            @NonNull MediaCodecSelector mediaCodecSelector,
+                            boolean enableDecoderFallback,
+                            @NonNull AudioSink audioSink,
+                            @NonNull Handler eventHandler,
+                            @NonNull AudioRendererEventListener eventListener,
+                            @NonNull ArrayList<Renderer> out) {
+                        super.buildAudioRenderers(
+                                context,
+                                extensionRendererMode,
+                                mediaCodecSelector,
+                                enableDecoderFallback,
+                                audioSink,
+                                eventHandler,
+                                eventListener,
+                                out);
+                        if (extensionRendererMode == EXTENSION_RENDERER_MODE_OFF) {
+                            return;
+                        }
+                        int extensionRendererIndex = out.size();
+                        if (extensionRendererMode == EXTENSION_RENDERER_MODE_PREFER) {
+                            extensionRendererIndex--;
+                        }
+                        try {
+                            out.add(extensionRendererIndex, new FfmpegAudioRenderer(eventHandler, eventListener, audioSink));
+                        } catch (Exception ignored) {
+                        }
+                    }
+                };
         }
     }
 

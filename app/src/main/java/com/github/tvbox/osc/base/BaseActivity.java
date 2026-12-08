@@ -3,20 +3,30 @@ package com.github.tvbox.osc.base;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetManager;
+import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowManager;
 
+import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.PermissionChecker;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.blankj.utilcode.util.ActivityUtils;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.callback.EmptyCallback;
@@ -48,6 +58,8 @@ import xyz.doikki.videoplayer.util.CutoutUtil;
 public abstract class BaseActivity extends AppCompatActivity implements CustomAdapt {
     protected Context mContext;
     private LoadService mLoadService;
+    private boolean mShowNavBar = true;
+    private OnBackPressedCallback mLegacyBackCallback;
 
     private static float screenRatio = -100.0f;
 
@@ -66,18 +78,32 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
         }
     }
 
-    @Override
-    protected void onCreate(@Nullable Bundle savedInstanceState) {
+    private void updateScreenRatio() {
         try {
-            if (screenRatio < 0) {
+            int screenWidth;
+            int screenHeight;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Rect bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
+                screenWidth = bounds.width();
+                screenHeight = bounds.height();
+            } else {
                 DisplayMetrics dm = new DisplayMetrics();
                 getWindowManager().getDefaultDisplay().getMetrics(dm);
-                int screenWidth = dm.widthPixels;
-                int screenHeight = dm.heightPixels;
+                screenWidth = dm.widthPixels;
+                screenHeight = dm.heightPixels;
+            }
+            if (screenWidth > 0 && screenHeight > 0) {
                 screenRatio = (float) Math.max(screenWidth, screenHeight) / (float) Math.min(screenWidth, screenHeight);
             }
         } catch (Throwable th) {
             th.printStackTrace();
+        }
+    }
+
+    @Override
+    protected void onCreate(@Nullable Bundle savedInstanceState) {
+        if (screenRatio < 0) {
+            updateScreenRatio();
         }
 
         // takagen99 : Set Theme Color
@@ -98,7 +124,10 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
         }
 
         super.onCreate(savedInstanceState);
+        setupEdgeToEdgeWindow();
         setContentView(getLayoutResID());
+        setupSystemBarInsets();
+        setupPredictiveBackBridge();
         mContext = this;
         CutoutUtil.adaptCutoutAboveAndroidP(mContext, true);//设置刘海
         AppManager.getInstance().addActivity(this);
@@ -106,11 +135,89 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
         setScreenOn();
     }
 
+    @SuppressWarnings("deprecation")
+    private void setupEdgeToEdgeWindow() {
+        Window window = getWindow();
+        if (window == null) return;
+        WindowCompat.setDecorFitsSystemWindows(window, false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && Build.VERSION.SDK_INT < 35) {
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.setNavigationBarContrastEnforced(false);
+        }
+    }
+
+    private void setupSystemBarInsets() {
+        final View contentView = findViewById(android.R.id.content);
+        if (contentView == null) return;
+        ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, windowInsets) -> {
+            if (mShowNavBar) {
+                Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.navigationBars() | WindowInsetsCompat.Type.displayCutout());
+                v.setPadding(bars.left, 0, bars.right, bars.bottom);
+            } else {
+                v.setPadding(0, 0, 0, 0);
+            }
+            return windowInsets;
+        });
+    }
+
+    private void setupPredictiveBackBridge() {
+        mLegacyBackCallback = new OnBackPressedCallback(true) {
+            @Override
+            @SuppressWarnings("deprecation")
+            public void handleOnBackPressed() {
+                setEnabled(false);
+                try {
+                    BaseActivity.this.onBackPressed();
+                } finally {
+                    if (!isFinishing() && !isDestroyed()) {
+                        setEnabled(true);
+                    }
+                }
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, mLegacyBackCallback);
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (mLegacyBackCallback != null && mLegacyBackCallback.isEnabled()) {
+            mLegacyBackCallback.setEnabled(false);
+            try {
+                super.onBackPressed();
+            } finally {
+                if (!isFinishing() && !isDestroyed()) {
+                    mLegacyBackCallback.setEnabled(true);
+                }
+            }
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(@NonNull Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        updateScreenRatio();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
-        hideSystemUI(true);
+        hideSystemUI(mShowNavBar);
         changeWallpaper(false);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            hideSystemUI(mShowNavBar);
+        }
     }
 
     // takagen99 : Check for Gesture or 3-Buttons NavBar
@@ -127,59 +234,41 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
     }
 
     public void hideSysBar() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            int uiOptions = getWindow().getDecorView().getSystemUiVisibility();
-            uiOptions |= View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
-            //    uiOptions |= View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-            uiOptions |= View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
-            //    uiOptions |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
-            uiOptions |= View.SYSTEM_UI_FLAG_FULLSCREEN;
-            uiOptions |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
-            getWindow().getDecorView().setSystemUiVisibility(uiOptions);
-        }
+        hideSystemUI(true);
     }
 
     public void vidHideSysBar() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            int uiOptions = getWindow().getDecorView().getSystemUiVisibility();
-            uiOptions |= View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
-            uiOptions |= View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-            uiOptions |= View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
-            uiOptions |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
-            uiOptions |= View.SYSTEM_UI_FLAG_FULLSCREEN;
-            uiOptions |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
-            getWindow().getDecorView().setSystemUiVisibility(uiOptions);
-        }
+        hideSystemUI(false);
     }
 
     public void hideSystemUI(boolean shownavbar) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            int uiVisibility = getWindow().getDecorView().getSystemUiVisibility();
-            uiVisibility |= View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
-            uiVisibility |= View.SYSTEM_UI_FLAG_LOW_PROFILE;
-            uiVisibility |= View.SYSTEM_UI_FLAG_FULLSCREEN;
-            uiVisibility |= View.SYSTEM_UI_FLAG_IMMERSIVE;
-            uiVisibility |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
-            if (!shownavbar) {
-                uiVisibility |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
-                uiVisibility |= View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-            }
-            getWindow().getDecorView().setSystemUiVisibility(uiVisibility);
-            // set content behind navigation bar
-//        getWindow().setFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+        mShowNavBar = shownavbar;
+        Window window = getWindow();
+        if (window == null) return;
+        View decorView = window.getDecorView();
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decorView);
+        controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        if (shownavbar) {
+            controller.hide(WindowInsetsCompat.Type.statusBars());
+            controller.show(WindowInsetsCompat.Type.navigationBars());
+        } else {
+            controller.hide(WindowInsetsCompat.Type.systemBars());
+        }
+        View contentView = findViewById(android.R.id.content);
+        if (contentView != null) {
+            ViewCompat.requestApplyInsets(contentView);
         }
     }
 
     public void showSystemUI() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            int uiVisibility = getWindow().getDecorView().getSystemUiVisibility();
-            uiVisibility &= ~View.SYSTEM_UI_FLAG_LOW_PROFILE;
-            uiVisibility &= ~View.SYSTEM_UI_FLAG_FULLSCREEN;
-            uiVisibility &= ~View.SYSTEM_UI_FLAG_IMMERSIVE;
-            uiVisibility &= ~View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
-            uiVisibility &= ~View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
-            uiVisibility &= ~View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-            getWindow().getDecorView().setSystemUiVisibility(uiVisibility);
+        mShowNavBar = true;
+        Window window = getWindow();
+        if (window == null) return;
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
+        controller.show(WindowInsetsCompat.Type.systemBars());
+        View contentView = findViewById(android.R.id.content);
+        if (contentView != null) {
+            ViewCompat.requestApplyInsets(contentView);
         }
     }
 
