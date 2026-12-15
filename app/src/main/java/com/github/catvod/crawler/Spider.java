@@ -1,13 +1,19 @@
 package com.github.catvod.crawler;
 
 import android.content.Context;
-import com.github.tvbox.osc.util.OkGoHelper;
-import com.github.tvbox.osc.util.js.Connect;
+
+import com.quick.tvbox.util.OkGoHelper;
+
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+
 import okhttp3.Dns;
 
+/**
+ * 外部第三方爬虫 JAR (csp.jar，含 DexNative C++ 壳加密与 InMemoryDexClassLoader 内存解密)
+ * 强绑定的二进制宿主基类契约。应用自身包名仍为 com.quick.tvbox。
+ */
 public abstract class Spider {
 
     public void init(Context context) throws Exception {}
@@ -24,11 +30,11 @@ public abstract class Spider {
         return "";
     }
 
-    public String categoryContent(String tid, String pg, boolean filter, HashMap < String, String > extend) throws Exception {
+    public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> extend) throws Exception {
         return "";
     }
 
-    public String detailContent(List < String > ids) throws Exception {
+    public String detailContent(List<String> ids) throws Exception {
         return "";
     }
 
@@ -40,7 +46,7 @@ public abstract class Spider {
         return "";
     }
 
-    public String playerContent(String flag, String id, List < String > vipFlags) throws Exception {
+    public String playerContent(String flag, String id, List<String> vipFlags) throws Exception {
         return "";
     }
 
@@ -52,13 +58,11 @@ public abstract class Spider {
         return false;
     }
 
-    public Object[] proxyLocal(Map < String, String > params) throws Exception {
+    public Object[] proxyLocal(Map<String, String> params) throws Exception {
         return null;
     }
 
-    public void cancelByTag() {
-
-    }
+    public void cancelByTag() {}
 
     public void destroy() {}
 

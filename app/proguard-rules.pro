@@ -129,108 +129,53 @@
 -dontwarn android.view.**
 -dontwarn android.media.**
 -dontwarn org.chromium.**
-#okhttp
+#okhttp & okio
 -dontwarn okhttp3.**
 -keep class okhttp3.**{*;}
-#okio
 -dontwarn okio.**
 -keep class okio.**{*;}
-#loadsir
--dontwarn com.kingja.loadsir.**
--keep class com.kingja.loadsir.** {*;}
+
 #gson
-# Gson specific classes
 -dontwarn sun.misc.**
-#-keep class com.google.gson.stream.** { *; }
-# Application classes that will be serialized/deserialized over Gson
--keep class com.google.gson.examples.android.model.** { <fields>; }
-# Prevent proguard from stripping interface information from TypeAdapter, TypeAdapterFactory,
-# JsonSerializer, JsonDeserializer instances (so they can be used in @JsonAdapter)
 -keep class * extends com.google.gson.TypeAdapter
 -keep class * implements com.google.gson.TypeAdapterFactory
 -keep class * implements com.google.gson.JsonSerializer
 -keep class * implements com.google.gson.JsonDeserializer
-# Prevent R8 from leaving Data object members always null
 -keepclassmembers,allowobfuscation class * {
   @com.google.gson.annotations.SerializedName <fields>;
 }
+
 #xstream
--keep class com.thoughtworks.xstream.converters.extended.SubjectConverter { *; }
--keep class com.thoughtworks.xstream.converters.extended.ThrowableConverter { *; }
--keep class com.thoughtworks.xstream.converters.extended.StackTraceElementConverter { *; }
--keep class com.thoughtworks.xstream.converters.extended.CurrencyConverter { *; }
--keep class com.thoughtworks.xstream.converters.extended.RegexPatternConverter { *; }
--keep class com.thoughtworks.xstream.converters.extended.CharsetConverter { *; }
 -keep class com.thoughtworks.xstream.** { *; }
-#eventbus
--keepclassmembers class * {
-    @org.greenrobot.eventbus.Subscribe <methods>;
-}
--keep enum org.greenrobot.eventbus.ThreadMode { *; }
-# And if you use AsyncExecutor:
--keepclassmembers class * extends org.greenrobot.eventbus.util.ThrowableFailureEvent {
-    <init>(java.lang.Throwable);
-}
-#bugly
--dontwarn com.tencent.bugly.**
--keep public class com.tencent.bugly.**{*;}
--keep class android.support.**{*;}
 
-#dkplayer
--keep class com.dueeeke.videoplayer.** { *; }
--dontwarn com.dueeeke.videoplayer.**
-
-# IjkPlayer
--keep class tv.danmaku.ijk.** { *; }
--dontwarn tv.danmaku.ijk.**
-
-# ExoPlayer
+# Media3 ExoPlayer & NextLib FFmpeg
 -keep class com.google.androidx.media3.exoplayer.** { *; }
 -dontwarn com.google.androidx.media3.exoplayer.**
--keep class androidx.media3.exoplayer.** { *; }
--dontwarn androidx.media3.exoplayer.**
+-keep class androidx.media3.** { *; }
+-dontwarn androidx.media3.**
+-keep class io.github.anilbeesetti.nextlib.** { *; }
+-dontwarn io.github.anilbeesetti.nextlib.**
 
-# sardine webdav
+# Kotlin Coroutines & Coil 3
+-dontwarn kotlinx.coroutines.**
+-dontwarn coil3.**
+
+# sardine webdav & jcifs smb
 -keep class com.thegrizzlylabs.sardineandroid.** { *; }
 -dontwarn com.thegrizzlylabs.sardineandroid.**
-
-# filepicker
--keep class com.obsez.android.lib.filechooser.** { *; }
--dontwarn com.obsez.android.lib.filechooser.**
-
-# jcifs (smb)
 -keep class jcifs.** { *; }
 -dontwarn jcifs.**
 
-# 实体类
-#-keep class com.github.tvbox.osc.bean.** { *; }
--keep class com.github.tvbox.osc.ui.fragment.homes.**{*;}
-#CardView
--keep class com.github.tvbox.osc.ui.tv.widget.card.**{*;}
-#ViewObj
--keep class com.github.tvbox.osc.ui.tv.widget.ViewObj{
-    <methods>;
-}
-
--keep class com.github.catvod.crawler.*{*;}
-
-# magnet：解决模拟器推送 磁力链接 闪退
--keep class com.xunlei.downloadlib.** {*;}
-
-# quickjs引擎
--keep class com.whl.quickjs.** {*;}
-
-# 支持影视的ali相关的jar
--keep class com.google.gson.**{*;}
-# 某些类会反射调用zxing导致生成阿里云二维码报错
--keep class com.google.zxing.** {*;}
-#阿里云播放器
--keep class com.alivc.**{*;}
--keep class com.aliyun.**{*;}
--keep class com.cicada.**{*;}
--dontwarn com.alivc.**
--dontwarn com.aliyun.**
--dontwarn com.cicada.**
+# TVBox 数据模型、CatVod 爬虫契约、DEX 重映射与闭源 P2P/迅雷/QuickJS
+-keep class com.quick.tvbox.bean.** { *; }
+-keep class com.quick.tvbox.catvod.** { *; }
+-keep class com.github.catvod.crawler.* { *; }
+-dontwarn com.android.tools.smali.**
+-keep class com.p2p.** { *; }
+-keep class com.xunlei.downloadlib.** { *; }
+-keep class com.quick.tvbox.quickjs.** { *; }
+-keep class com.google.gson.** { *; }
+-keep class com.google.zxing.** { *; }
 
 # from app -> build -> outputs -> mapping -> your_app_name -> missing_rules.txt
 # Please add these rules to your existing keep rules in order to suppress warnings.

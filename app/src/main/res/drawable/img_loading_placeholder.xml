@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item>
-        <shape>
-            <solid android:color="#36ffffff" />
-            <corners android:radius="10mm" />
-        </shape>
-    </item>
-    <item
-        android:antialias="true"
-        android:gravity="center"
-        android:drawable="@drawable/icon_img_placeholder" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="180dp"
+    android:height="250dp"
+    android:viewportWidth="180"
+    android:viewportHeight="250">
+    <path
+        android:fillColor="#1B1F2E"
+        android:pathData="M0,0h180v250h-180z" />
+    <path
+        android:fillColor="#33FFFFFF"
+        android:pathData="M66,95h48c3.3,0 6,2.7 6,6v48c0,3.3 -2.7,6 -6,6H66c-3.3,0 -6,-2.7 -6,-6v-48c0,-3.3 2.7,-6 6,-6zM82,111v28l22,-14 -22,-14z" />
+</vector>
