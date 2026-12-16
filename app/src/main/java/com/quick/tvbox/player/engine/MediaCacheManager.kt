@@ -174,7 +174,7 @@ object MediaCacheManager {
         return when (contentType) {
             C.TYPE_DASH -> DashMediaSource.Factory(dataSourceFactory)
                 .createMediaSource(MediaItem.fromUri(uri))
-            C.TYPE_HLS -> HlsMediaSource.Factory(httpFactory)
+            C.TYPE_HLS -> HlsMediaSource.Factory(upstreamFactory)
                 .setAllowChunklessPreparation(true)
                 .setExtractorFactory(MyHlsExtractorFactory())
                 .createMediaSource(MediaItem.fromUri(uri))

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,9 +62,11 @@ import com.quick.tvbox.cache.StorageDrive
 import com.quick.tvbox.data.AppDataManager
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
+import com.quick.tvbox.ui.compose.components.TvFilterChip
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.dialogs.ComposeFileChooserDialog
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
+import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.StorageDriveType
 import com.quick.tvbox.viewmodel.drive.AbstractDriveViewModel
@@ -95,6 +98,7 @@ fun DriveScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val isMobile = LocalIsMobile.current
     val scope = rememberCoroutineScope()
 
     val drivesFlow = remember { AppDataManager.get().storageDriveDao.observeAll() }
@@ -266,102 +270,143 @@ fun DriveScreen(
         }
     }
 
+    val folderListPane: @Composable (Modifier) -> Unit = { paneMod ->
+        Box(
+            modifier = paneMod
+                .background(Color(0x66161924), RoundedCornerShape(12.dp))
+                .padding(12.dp)
+        ) {
+            if (isLoadingFolder) {
+                CircularProgressIndicator(
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            } else if (folderItems.isEmpty()) {
+                Text(
+                    text = if (drives.isEmpty()) "请先挂载本地目录、WebDAV 或 Alist 网盘" else "当前目录为空",
+                    color = Color(0x88FFFFFF),
+                    fontSize = 14.sp,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(folderItems, key = { "${it.accessingPathStr}/${it.name}" }) { item ->
+                        val isMedia = item.isFile && MEDIA_EXTENSIONS.contains(item.fileType?.lowercase())
+                        TvFocusableSurface(
+                            onClick = { handleItemClick(item) },
+                            focusScale = 1.01f,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (!item.isFile) Icons.Default.Folder else Icons.Default.Movie,
+                                        contentDescription = null,
+                                        tint = when {
+                                            !item.isFile -> Color(0xFFFFCA28)
+                                            isMedia -> Color(0xFF81C784)
+                                            else -> Color(0x99FFFFFF)
+                                        },
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = item.name ?: "",
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                val dateText = item.formattedLastModified.orEmpty()
+                                if (!isMobile && dateText.isNotEmpty()) {
+                                    Text(dateText, color = Color(0x88FFFFFF), fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .padding(
+                horizontal = if (isMobile) 14.dp else 24.dp,
+                vertical = if (isMobile) 10.dp else 16.dp
+            )
     ) {
-        // 顶栏
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        if (isMobile) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                TvActionButton(
-                    text = "返回",
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    compact = true,
-                    onClick = {
-                        if (!navigateUpOneFolder()) onBack()
-                    }
-                )
-                Text("网盘与本地媒体库", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                if (currentPathLabel.isNotEmpty()) {
-                    Text(
-                        text = currentPathLabel,
-                        color = Color(0xAAFFFFFF),
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.width(360.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TvActionButton(
+                        text = "返回",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        compact = true,
+                        onClick = {
+                            if (!navigateUpOneFolder()) onBack()
+                        }
+                    )
+                    Text("网盘媒体", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TvActionButton(
+                        text = DRIVE_SORT_NAMES.getOrElse(sortType) { "正序" },
+                        icon = Icons.AutoMirrored.Filled.Sort,
+                        compact = true,
+                        onClick = {
+                            sortType = (sortType + 1) % DRIVE_SORT_NAMES.size
+                            Hawk.put(HawkConfig.STORAGE_DRIVE_SORT, sortType)
+                            activeVm?.let { loadCurrentNode(it) }
+                        }
+                    )
+                    TvActionButton(
+                        text = if (deleteDriveMode) "完成" else "管理",
+                        icon = Icons.Default.Delete,
+                        selected = deleteDriveMode,
+                        compact = true,
+                        onClick = { deleteDriveMode = !deleteDriveMode }
+                    )
+                    TvActionButton(
+                        text = "添加",
+                        icon = Icons.Default.Add,
+                        selected = true,
+                        compact = true,
+                        onClick = { addModal = DriveAddModal.TYPE_PICKER }
                     )
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TvActionButton(
-                    text = "排序：${DRIVE_SORT_NAMES.getOrElse(sortType) { "名称正序" }}",
-                    icon = Icons.AutoMirrored.Filled.Sort,
-                    compact = true,
-                    onClick = {
-                        sortType = (sortType + 1) % DRIVE_SORT_NAMES.size
-                        Hawk.put(HawkConfig.STORAGE_DRIVE_SORT, sortType)
-                        activeVm?.let { loadCurrentNode(it) }
-                    }
-                )
-                TvActionButton(
-                    text = if (deleteDriveMode) "完成管理" else "删除驱动器",
-                    icon = Icons.Default.Delete,
-                    selected = deleteDriveMode,
-                    compact = true,
-                    onClick = { deleteDriveMode = !deleteDriveMode }
-                )
-                TvActionButton(
-                    text = "添加存储源",
-                    icon = Icons.Default.Add,
-                    selected = true,
-                    compact = true,
-                    onClick = { addModal = DriveAddModal.TYPE_PICKER }
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            // 左栏：已挂载驱动器列表
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .width(230.dp)
-                    .fillMaxHeight()
-                    .background(Color(0x88161924), RoundedCornerShape(12.dp))
-                    .padding(12.dp)
-            ) {
-                if (drives.isEmpty()) {
-                    item {
-                        Text(
-                            text = "尚未添加任何存储源，请点击右上角「添加存储源」",
-                            color = Color(0x88FFFFFF),
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(8.dp)
-                        )
-                    }
-                } else {
+            if (drives.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     items(drives, key = { it.id }) { drive ->
-                        val typeLabel = when (drive.type) {
-                            StorageDriveType.TYPE.WEBDAV.ordinal -> "WebDAV"
-                            StorageDriveType.TYPE.ALISTWEB.ordinal -> "Alist"
-                            else -> "本地"
-                        }
-                        TvFocusableSurface(
+                        TvFilterChip(
+                            text = if (deleteDriveMode) "删除: ${drive.name}" else (drive.name ?: "存储"),
+                            selected = drive.id == selectedDriveId,
                             onClick = {
                                 if (deleteDriveMode) {
                                     scope.launch(Dispatchers.IO) {
@@ -375,111 +420,175 @@ fun DriveScreen(
                                 } else {
                                     openDrive(drive)
                                 }
-                            },
-                            selected = drive.id == selectedDriveId,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = if (deleteDriveMode) Icons.Default.Delete
-                                    else if (drive.type == StorageDriveType.TYPE.LOCAL.ordinal) Icons.Default.Storage
-                                    else Icons.Default.Cloud,
-                                    contentDescription = null,
-                                    tint = if (deleteDriveMode) Color(0xFFFF5252) else Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    Text(
-                                        text = drive.name ?: "",
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = typeLabel,
-                                        color = Color(0x99FFFFFF),
-                                        fontSize = 11.sp
-                                    )
-                                }
                             }
-                        }
+                        )
                     }
                 }
             }
 
-            // 右栏：目录文件列表
-            Box(
-                modifier = Modifier
+            if (currentPathLabel.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "路径：$currentPathLabel",
+                    color = Color(0x99FFFFFF),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            folderListPane(
+                Modifier
+                    .fillMaxWidth()
                     .weight(1f)
-                    .fillMaxHeight()
-                    .background(Color(0x66161924), RoundedCornerShape(12.dp))
-                    .padding(12.dp)
+            )
+        } else {
+            // 顶栏
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                if (isLoadingFolder) {
-                    CircularProgressIndicator(
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.align(Alignment.Center)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    TvActionButton(
+                        text = "返回",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        compact = true,
+                        onClick = {
+                            if (!navigateUpOneFolder()) onBack()
+                        }
                     )
-                } else if (folderItems.isEmpty()) {
-                    Text(
-                        text = if (drives.isEmpty()) "请先挂载本地目录、WebDAV 或 Alist 网盘" else "当前目录为空",
-                        color = Color(0x88FFFFFF),
-                        fontSize = 15.sp,
-                        modifier = Modifier.align(Alignment.Center)
+                    Text("网盘与本地媒体库", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    if (currentPathLabel.isNotEmpty()) {
+                        Text(
+                            text = currentPathLabel,
+                            color = Color(0xAAFFFFFF),
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.width(360.dp)
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvActionButton(
+                        text = "排序：${DRIVE_SORT_NAMES.getOrElse(sortType) { "名称正序" }}",
+                        icon = Icons.AutoMirrored.Filled.Sort,
+                        compact = true,
+                        onClick = {
+                            sortType = (sortType + 1) % DRIVE_SORT_NAMES.size
+                            Hawk.put(HawkConfig.STORAGE_DRIVE_SORT, sortType)
+                            activeVm?.let { loadCurrentNode(it) }
+                        }
                     )
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(folderItems, key = { "${it.accessingPathStr}/${it.name}" }) { item ->
-                            val isMedia = item.isFile && MEDIA_EXTENSIONS.contains(item.fileType?.lowercase())
+                    TvActionButton(
+                        text = if (deleteDriveMode) "完成管理" else "删除驱动器",
+                        icon = Icons.Default.Delete,
+                        selected = deleteDriveMode,
+                        compact = true,
+                        onClick = { deleteDriveMode = !deleteDriveMode }
+                    )
+                    TvActionButton(
+                        text = "添加存储源",
+                        icon = Icons.Default.Add,
+                        selected = true,
+                        compact = true,
+                        onClick = { addModal = DriveAddModal.TYPE_PICKER }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                // 左栏：已挂载驱动器列表
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .width(230.dp)
+                        .fillMaxHeight()
+                        .background(Color(0x88161924), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                ) {
+                    if (drives.isEmpty()) {
+                        item {
+                            Text(
+                                text = "尚未添加任何存储源，请点击右上角「添加存储源」",
+                                color = Color(0x88FFFFFF),
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    } else {
+                        items(drives, key = { it.id }) { drive ->
+                            val typeLabel = when (drive.type) {
+                                StorageDriveType.TYPE.WEBDAV.ordinal -> "WebDAV"
+                                StorageDriveType.TYPE.ALISTWEB.ordinal -> "Alist"
+                                else -> "本地"
+                            }
                             TvFocusableSurface(
-                                onClick = { handleItemClick(item) },
-                                focusScale = 1.01f,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                                onClick = {
+                                    if (deleteDriveMode) {
+                                        scope.launch(Dispatchers.IO) {
+                                            RoomDataManger.deleteDrive(drive.id)
+                                        }
+                                        if (selectedDriveId == drive.id) {
+                                            selectedDriveId = -1
+                                            activeVm = null
+                                            folderItems.clear()
+                                        }
+                                    } else {
+                                        openDrive(drive)
+                                    }
+                                },
+                                selected = drive.id == selectedDriveId,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (!item.isFile) Icons.Default.Folder else Icons.Default.Movie,
-                                            contentDescription = null,
-                                            tint = when {
-                                                !item.isFile -> Color(0xFFFFCA28)
-                                                isMedia -> Color(0xFF81C784)
-                                                else -> Color(0x99FFFFFF)
-                                            },
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (deleteDriveMode) Icons.Default.Delete
+                                        else if (drive.type == StorageDriveType.TYPE.LOCAL.ordinal) Icons.Default.Storage
+                                        else Icons.Default.Cloud,
+                                        contentDescription = null,
+                                        tint = if (deleteDriveMode) Color(0xFFFF5252) else Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
                                         Text(
-                                            text = item.name ?: "",
+                                            text = drive.name ?: "",
                                             color = Color.White,
                                             fontSize = 14.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                    }
-                                    val dateText = item.formattedLastModified.orEmpty()
-                                    if (dateText.isNotEmpty()) {
-                                        Text(dateText, color = Color(0x88FFFFFF), fontSize = 12.sp)
+                                        Text(
+                                            text = typeLabel,
+                                            color = Color(0x99FFFFFF),
+                                            fontSize = 11.sp
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
+
+                // 右栏：目录文件列表
+                folderListPane(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
             }
         }
     }

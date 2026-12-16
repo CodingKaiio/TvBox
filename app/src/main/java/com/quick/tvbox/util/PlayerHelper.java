@@ -48,6 +48,15 @@ public class PlayerHelper {
             cur = cur.getCause();
         }
         String msg = cur.getLocalizedMessage();
-        return (msg == null || msg.isEmpty()) ? cur.getClass().getSimpleName() : msg;
+        if (msg == null || msg.isEmpty()) {
+            return cur.getClass().getSimpleName();
+        }
+        if (msg.contains("#EXTM3U")) {
+            return "视频源拒绝访问（若手机开启了海外 VPN/代理请关闭后重试，或切换其他线路）";
+        }
+        if (msg.contains("Response code: 403") || msg.contains("Response code: 404")) {
+            return "视频源不可用 (" + msg + "，请尝试关闭代理或切换其他线路)";
+        }
+        return msg;
     }
 }

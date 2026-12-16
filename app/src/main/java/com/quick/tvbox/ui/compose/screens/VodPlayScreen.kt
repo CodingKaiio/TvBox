@@ -13,6 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.orhanobut.hawk.Hawk
+import com.quick.tvbox.MainActivity
 import com.quick.tvbox.bean.ParseBean
 import com.quick.tvbox.cache.CacheManager
 import com.quick.tvbox.cache.RoomDataManger
@@ -148,6 +149,13 @@ fun VodPlayScreen(
         info.playGroup = next / 20
         info.playIndex = next % 20
         playCurrentSessionEpisode()
+    }
+
+    DisposableEffect(activity) {
+        MainActivity.setLandscapeFullscreen(activity, true)
+        onDispose {
+            MainActivity.setLandscapeFullscreen(activity, false)
+        }
     }
 
     DisposableEffect(resolver) {

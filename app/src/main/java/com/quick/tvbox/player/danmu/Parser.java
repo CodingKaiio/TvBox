@@ -31,19 +31,35 @@ public class Parser extends BaseDanmakuParser {
     private float scaleY;
     private int index;
 
-    public Parser(String path) {
-        this.danmu = Danmu.fromXml(getContent(path));
-    }
-
-    private String getContent(String path) {
-        if (path.startsWith("file")) return FileUtils.read(path);
-        if (path.startsWith("http")) {
+    public static String fetchRawXml(String path) {
+        if (TextUtils.isEmpty(path)) return "";
+        if (path.startsWith("file") || path.startsWith("/")) {
+            String local = FileUtils.read(path);
+            return local != null ? local : "";
+        }
+        if (path.startsWith("http://") || path.startsWith("https://")) {
             try {
-                return OkGo.<String>get(path).execute().body().string();
+                okhttp3.Response resp = OkGo.<String>get(path).execute();
+                if (resp != null && resp.isSuccessful() && resp.body() != null) {
+                    return resp.body().string();
+                }
             } catch (Throwable ignored) {
             }
+            return "";
         }
         return path;
+    }
+
+    public static Parser fromXmlContent(String xmlContent) {
+        return new Parser(Danmu.fromXml(xmlContent));
+    }
+
+    private Parser(Danmu parsedDanmu) {
+        this.danmu = parsedDanmu != null ? parsedDanmu : new Danmu();
+    }
+
+    public Parser(String path) {
+        this.danmu = Danmu.fromXml(fetchRawXml(path));
     }
 
     @Override

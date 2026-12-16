@@ -17,6 +17,8 @@ object AppRoutes {
     const val PUSH = "push"
     const val APPS = "apps"
     const val SETTINGS = "settings"
+    const val DOWNLOADS = "downloads"
+    const val MOBILE_MINE = "mobile_mine"
 
     fun detail(sourceKey: String, vodId: String): String {
         val encSource = Uri.encode(sourceKey.ifEmpty { "_empty_" })

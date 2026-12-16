@@ -1,22 +1,23 @@
-# TVBox (`com.quick.tvbox`) 全 Compose + 单 Activity + 纯 Media3 架构文档
+# TVBox (`com.quick.tvbox` / `com.quick.tvbox.mobile`) 全 Compose + 双端同源（TV 横屏 & 手机竖屏）+ 离线缓存架构文档
 
-本文档全面梳理了重构完成后的 **TVBox (`com.quick.tvbox`)** 工程模块、包结构、单 Activity + Jetpack Compose 双模交互体系、纯 Media3 ExoPlayer 播放架构、爬虫与 QuickJS 原生编译及 DEX 动态重映射兼容机制、双局域网 HTTP 服务及 Android 17 (`targetSdk 37` + 16 KB 页对齐) 适配规范。
+本文档全面梳理了 **TVBox** 工程模块、双构建渠道（TV 电视横屏版 + Mobile 手机竖屏版）、单 Activity + Jetpack Compose 双模交互体系、纯 Media3 ExoPlayer 播放架构、**直链与 M3U8 全格式离线缓存下载引擎**、爬虫与 QuickJS 原生编译及二进制 ABI 桥接兼容机制、双局域网 HTTP 服务及 Android 17 (`targetSdk 37` + 16 KB 页对齐) 适配规范。
 
 ---
 
-## 1. 工程与技术栈总览
+## 1. 工程与双渠道技术栈总览
 
 | 维度 | 当前架构配置 | 说明 |
 | :--- | :--- | :--- |
-| **应用包名 (`applicationId`)** | `com.quick.tvbox` | `namespace` 与 `applicationId` 统一为 `com.quick.tvbox` |
+| **双模式渠道 (`mode` 维度)** | `tv`：`com.quick.tvbox`（横屏沉浸）<br>`mobile`：`com.quick.tvbox.mobile`（竖屏触控） | 独立包名与桌面名称（`TVBox` / `TVBox 移动版`），**支持在同一台手机/平板上双版本并存安装** |
+| **ABI 分包 (`abi` 维度)** | `arm64` (`arm64-v8a`)、`armeabi` (`armeabi-v7a`) | 产物命名：`TVBox_<buildType>-<mode>-<abi>.apk`（如 `TVBox_debug-mobile-arm64.apk`、`TVBox_debug-tv-arm64.apk`） |
 | **SDK 版本** | `minSdk 23` / `compileSdk 37` / `targetSdk 37` | 覆盖 Android 6.0 ~ Android 17 |
-| **编译与注解体系** | Gradle `8.11.1` + AGP `8.10.1` + Kotlin `2.1.0` + **KSP** | 已彻底移除 `kotlin-kapt`、`DataBinding`、`AndServer` 与全部 76 个 XML 布局 |
-| **UI 与导航架构** | **Single Activity (`MainActivity`) + Jetpack Compose + Navigation Compose** | 同时兼顾**电视遥控器（D-Pad 焦点缩放记忆）与手机触屏（手势/软键盘）** |
-| **通信与持久化** | **`AppEventBus` (`SharedFlow`)** + **Room (`Flow` DAO)** + **Hawk** | 已彻底移除 `org.greenrobot:eventbus` |
-| **图片加载引擎** | **Coil 3 (`TvBoxCoilLoader`)** | 复用项目带 DoH / Conscrypt SSL 的 `OkHttp3`，支持 `@Referer=`/豆瓣防盗链、`data:` Base64 与 `RGB_565` 低显存直出 |
-| **播放器内核** | **纯 AndroidX Media3 ExoPlayer `1.8.0` + NextLib FFmpeg + `MediaSessionService`** | 已彻底移除 IJKPlayer (`.so`)、阿里云播放器与 DKPlayer（包体积缩减超 14 MB） |
-| **原生库编译与对齐** | NDK `28.1.13356709` + CMake `3.22.1` | `:quickjs` C/C++ 源码集成编译，全 APK 所有 `.so` 100% 满足 `>= 16 KB` 页对齐 |
-| **ABI 分包 (`flavorDimensions`)** | `abi`: `arm64` (`arm64-v8a`)、`armeabi` (`armeabi-v7a`) | 产物命名：`TVBox_<buildType>-<abi>.apk` |
+| **编译与注解体系** | Gradle `8.11.1` + AGP `8.10.1` + Kotlin `2.1.0` + **KSP** | 已彻底移除 `kotlin-kapt`、`DataBinding`、`AndServer` 与全部传统 XML 布局 |
+| **UI 与导航架构** | **Single Activity (`MainActivity`) + Jetpack Compose + Navigation Compose** | `tv` 采用 960×540 自适应基准密度与遥控器 D-Pad 焦点缩放；`mobile` 采用原生像素密度、竖屏 3 列海报流、底部 5 Tab 导航栏与视频全屏自动横屏旋转 |
+| **通信与持久化** | **`AppEventBus` (`SharedFlow`)** + **Room v4 (`Flow` DAO)** + **Hawk** | Room v4 新增 `vod_download` 离线下载任务表及无损 `MIGRATION_3_4` |
+| **图片加载引擎** | **Coil 3 (`TvBoxCoilLoader`)** | 复用带 DoH / Conscrypt SSL 的 `OkHttp3`，支持 `@Referer=`/豆瓣防盗链、`data:` Base64 与 `RGB_565` 低显存直出 |
+| **播放器内核** | **纯 AndroidX Media3 ExoPlayer `1.8.0` + NextLib FFmpeg + `MediaSessionService`** | 支持在线流媒体与本地 `file://` 离线重写 M3U8 零网络秒播 |
+| **离线缓存下载引擎** | **`OfflineDownloadManager` + `DownloadForegroundService`** | 原生支持 MP4/MKV/FLV/TS 直链 `Range` 断点续传 + HLS M3U8 多码率选流、去广告、`#EXT-X-KEY` AES-128 密钥本地化与 4 并发分片断点下载 |
+| **原生库编译与对齐** | NDK `28.1.13356709` + CMake `3.22.1` | `:quickjs` C/C++ (`2021-03-27` `BC_VERSION = 1`) 源码编译，全 APK 所有 `.so` 100% 满足 `>= 16 KB` 页对齐 |
 
 ---
 
@@ -24,35 +25,40 @@
 
 ```mermaid
 flowchart TD
-    subgraph Entry["单入口与系统交互层"]
-        MA["MainActivity (singleTask + PiP + DeepLink + Edge-to-Edge)"]
+    subgraph Entry["单入口与动态窗口控制层"]
+        MA["MainActivity (singleTask + PiP + DeepLink + 动态横竖屏旋转 setLandscapeFullscreen)"]
         RCV["SearchReceiver / DetailReceiver"] --> MA
         HTTP1["RemoteServer :9978 (NanoHTTPD 扫码远控 / proxy:// / m3u8去广告 / dash)"] --> BUS["AppEventBus (SharedFlow)"]
         HTTP2["WebController :12345 (NanoHTTPD 快捷投屏)"] --> BUS
         BUS --> MA
     end
 
-    subgraph UI["Jetpack Compose 双模 UI 层 (遥控器 D-Pad + 手机触屏)"]
-        NAV["AppNavHost (零转场延迟路由宿主)"]
+    subgraph UI["Jetpack Compose 双端自适应 UI 层 (TV 横屏 D-Pad + Mobile 竖屏 5-Tab 触控)"]
+        NAV["AppNavHost (零转场延迟路由宿主 + Mobile 底部导航栏 & 状态栏安全区)"]
         MA --> NAV
-        NAV --> S1["HomeScreen / SearchScreen / FastSearchScreen"]
-        NAV --> S2["DetailScreen (内嵌小窗零黑屏无缝展开全屏) / VodPlayScreen"]
-        NAV --> S3["LivePlayScreen (三栏分组/频道/EPG + 数字键选台 + 超时自动换源)"]
-        NAV --> S4["DriveScreen / HistoryScreen / CollectScreen / PushScreen / AppsScreen / SettingScreen"]
+        NAV --> S1["HomeScreen (TV 5列 / Mobile 紧凑顶栏+3列) / SearchScreen / FastSearchScreen"]
+        NAV --> S2["DetailScreen (Mobile 顶部16:9粘性小窗+选集流+批量缓存弹窗 / TV 左右分栏) / VodPlayScreen"]
+        NAV --> S3["LivePlayScreen (自动横屏沉浸 + 三栏分组/频道/EPG + 数字键选台)"]
+        NAV --> S4["DownloadScreen (按剧集归档离线连播 + 实时下载队列) / MobileMineScreen (手机端个人中心)"]
+        NAV --> S5["DriveScreen / HistoryScreen / CollectScreen / PushScreen / AppsScreen / SettingScreen"]
     end
 
-    subgraph Core["核心播放与爬虫引擎底座 (可直接复用于独立手机版与离线下载)"]
+    subgraph Core["核心播放、离线下载与爬虫引擎底座"]
         EXO["ExoPlayerEngine (全局共享 ExoPlayer + 多音轨/字幕轨道 + 6种画面缩放)"]
-        CACHE["MediaCacheManager (全局 512MB SimpleCache + StandaloneDatabaseProvider — 预留离线下载共享)"]
+        DLM["OfflineDownloadManager + DownloadForegroundService (直链 Range + M3U8 分片/密钥本地化)"]
+        CACHE["MediaCacheManager (全局 512MB SimpleCache + DefaultDataSource 支持 file:// 离线 HLS)"]
         SVC["PlaybackService (Media3 MediaSessionService 后台音频与系统播控通知栏)"]
         RESOLVER["PlayUrlResolver (Spider 解析 + WebView/XWalk 嗅探 + 迅雷磁力 + P2P + M3U8 去广告)"]
-        SPIDER["JarLoader / JsLoader + DexPackageRemapper (smali-dexlib2) + QuickJS 原生引擎"]
-        DB["Room Database (KSP + Flow DAO) & Hawk 配置中心"]
+        SPIDER["JarLoader (双类 ABI 桥接加密 DexNative JAR) / JsLoader (DexPackageRemapper) + QuickJS 引擎"]
+        DB["Room Database v4 (vod_download / vod_record / vod_collect / storage_drive) & Hawk"]
     end
 
     UI --> EXO
+    UI --> DLM
     UI --> RESOLVER
     UI --> DB
+    DLM --> RESOLVER
+    DLM --> DB
     EXO --> CACHE
     EXO --> SVC
     RESOLVER --> SPIDER
@@ -64,13 +70,14 @@ flowchart TD
 
 ```text
 com.quick.tvbox
-├── MainActivity.kt               # 全应用唯一 Activity 宿主（沉浸式全屏、PiP、广播与外部视频 Intent 路由分发）
+├── MainActivity.kt               # 唯一 Activity 宿主（动态横竖屏旋转、沉浸式系统栏控制、PiP、通知栏深链与广播分发）
 ├── api/                          # 全局订阅拉取、多格式解密与站点/直播源管理 (ApiConfig, LiveConfig)
 ├── base/                         # Application 初始化入口 (App)
 ├── bean/                         # 核心业务数据模型 (VodInfo, Movie, MovieSort, SourceBean, ParseBean, LiveChannel* 等)
-├── cache/                        # Room 实体与响应式 Flow DAO + 缓存管理 (VodRecordDao, VodCollectDao, StorageDriveDao, SearchDao)
-├── catvod/                       # CatVod 爬虫标准契约与动态 DEX 重映射器 (Spider, JarLoader, JsLoader, DexPackageRemapper, OkHttp)
-├── data/                         # Room 数据库管理与备份恢复 (AppDataBase, AppDataManager)
+├── cache/                        # Room v4 实体与响应式 Flow DAO (DownloadTaskEntity, DownloadTaskDao, VodRecordDao, VodCollectDao 等)
+├── catvod/                       # CatVod 爬虫运行时与加密 JAR 桥接器 (JarLoader, JsLoader, DexPackageRemapper, OkHttp)
+├── data/                         # Room v4 数据库管理、MIGRATION_3_4 与备份恢复 (AppDataBase, AppDataManager)
+├── download/                     # 离线缓存下载引擎与前台通知服务 (OfflineDownloadManager, DownloadForegroundService)
 ├── event/                        # 协程事件总线 (AppEventBus, RefreshEvent, ServerEvent)
 ├── player/
 │   ├── compose/                  # 纯 Compose 双模视频渲染器、外挂/内嵌字幕层、弹幕层与全屏播控器 (ComposeVideoPlayer, VodPlayerOsd)
@@ -82,35 +89,37 @@ com.quick.tvbox
 ├── server/                       # 双局域网 NanoHTTPD 服务 (ControlManager, RemoteServer:9978, WebController:12345)
 ├── subtitle/                     # 外挂字幕多格式解析与时间轴二分检索 (SubtitleLoader, SubtitleFinder, SRT/ASS/SSA/VTT)
 ├── ui/compose/
-│   ├── components/               # 双模 GPU 焦点缩放卡片、按钮、二维码等原子组件 (TvBoxComponents)
+│   ├── components/               # 双模 GPU 焦点缩放卡片、自适应防溢出弹窗 TvAdaptiveDialog、二维码等原子组件
 │   ├── dialogs/                  # 双模纯 Compose 本地文件/目录选择器 (ComposeFileChooserDialog)
 │   ├── image/                    # 集成 DoH 与 @Headers/@Referer 防盗链的 Coil 3 加载器 (TvBoxCoilLoader)
-│   ├── navigation/               # 路由表、内存会话载荷与导航图 (AppRoutes, NavSessionStore, AppNavHost)
-│   ├── screens/                  # 12 个全 Compose 业务页面 (Home, Detail, VodPlay, LivePlay, Search, FastSearch, Drive, Tools, Setting)
-│   └── theme/                    # 7 套动态主题配色、自定义 /sdcard/tvbox.ttf 字体与自适应基准密度缩放 (TvBoxTheme)
+│   ├── navigation/               # 路由表、会话载荷与双端自适应导航宿主 (AppRoutes, NavSessionStore, AppNavHost)
+│   ├── screens/                  # 14 个全 Compose 页面 (含新增 DownloadScreen 离线缓存中心与 MobileMineScreen 手机个人中心)
+│   └── theme/                    # 7 套动态主题配色、LocalIsMobile 渠道感知与 TV/Mobile 双密度引擎 (TvBoxTheme)
 ├── util/                         # 工具集（AES 加解密、M3U8 去广告、嗅探规则、DoH、迅雷磁力 Thunder、Jianpian P2P、QuickJS JsSpider）
-└── viewmodel/                    # 站点源调度、在线字幕搜索及本地/WebDAV/Alist 网盘 ViewModel
+└── viewmodel/                    # 站点源隔离线程池调度 (detailExecutor 快速超时重试)、在线字幕搜索及网盘 ViewModel
 ```
 
 ---
 
 ## 4. 关键技术机制详解
 
-### 4.1 源码编译 `:quickjs` 与外部在线爬虫 JAR 动态兼容（`DexPackageRemapper`）
-1. **QuickJS C/C++ 源码编译（`com.quick.tvbox.quickjs.**`）**：`:quickjs` 模块直接内置 QuickJS C 引擎与 JNI C++ 包装源码（`quickjs/src/main/native/`），通过 CMake 编译 `libquickjs-android-wrapper.so` 并开启 `-Wl,-z,max-page-size=16384`，全部 29 个 JNI 符号原生绑定至 `com.quick.tvbox.quickjs.**`。
-2. **动态字节码重映射（`DexPackageRemapper`）**：针对全网第三方在线订阅下发的 `csp.jar` 与 `jsapi.jar`（编译期引用 `com.github.catvod.*` 与 `com.whl.quickjs.*`），在 `JarLoader` 与 `JsLoader` 加载前通过 `smali-dexlib2` 自动重写 DEX 类型描述符与字符串常量至 `com.quick.tvbox.*`，输出 `setReadOnly()` 只读重映射缓存 JAR（原始下载 JAR 保持不变以确保 `;md5;` 校验 100% 兼容）。
+### 4.1 手机竖屏版 (`mobile`) 与电视横屏版 (`tv`) 同源双构建机制
+1. **双 Flavor 零回归隔离**：`build.gradle` 定义 `mode` (`tv` / `mobile`) × `abi` (`arm64` / `armeabi`) 双维度：
+   - **TV 电视版 (`tv`)**：包名 `com.quick.tvbox`，默认 `sensorLandscape` 全屏隐藏状态栏，采用 `min(widthPx/960f, heightPx/540f)` 电视大屏等比缩放密度。
+   - **Mobile 手机版 (`mobile`)**：包名 `com.quick.tvbox.mobile`（`FileProvider` 动态绑定 `${applicationId}.fileprovider`，与 TV 版同机共存零冲突），默认 `portrait` 竖屏并保留原生系统状态栏与标准触控密度。
+2. **动态横竖屏无缝切换（`MainActivity.setLandscapeFullscreen`）**：
+   - 在手机竖屏版中，浏览首页、搜索、缓存、我的及详情页小窗时保持**竖屏 + 顶部状态栏安全区**；
+   - 当用户在 `DetailScreen` 点击小窗展开全屏、进入 `VodPlayScreen` 或点击底部「直播」Tab 进入 `LivePlayScreen` 时，自动切换为 `SCREEN_ORIENTATION_SENSOR_LANDSCAPE` 并隐藏系统状态栏/导航栏进入沉浸式横屏全屏；按返回键退出全屏时自动恢复竖屏！
 
-### 4.2 纯 Media3 ExoPlayer 引擎与小窗 ↔ 全屏零黑屏切换
-- **共享实例架构**：`ExoPlayerEngine.getShared()` 维护单一活跃 `ExoPlayer` 实例。在 `DetailScreen` 开启“小窗预览”时，小窗 `ComposeVideoPlayer` 直接绑定该实例；点击小窗或“全屏播放”时，页面原地切换为 `FullscreenVodPlayerContainer`，同一个解码器平滑移交 `SurfaceView`/`TextureView`，**零重新请求、零重新缓冲、零黑屏闪烁**。
-- **全格式音轨与非标 HLS 容错**：默认集成 `nextlib-media3ext`（16 KB 对齐 FFmpeg 软解渲染器，支持 AC3/EAC3/DTS/FLAC/TrueHD 等电视大屏常见音轨）、`LibRtmp` 以及自定义 `MyHlsExtractorFactory`（兼容伪装 PNG/BMP 文件头的非标 TS 切片）。
-- **离线下载预留底座**：`MediaCacheManager` 全局托管单例 `SimpleCache`（512 MB）与 `StandaloneDatabaseProvider`，后续开发独立手机版离线下载时可直接挂载 Media3 `DownloadManager` / `HlsDownloader` 共享同一缓存池。
+### 4.2 全格式离线缓存下载引擎（`OfflineDownloadManager`）
+1. **无头复用解析嗅探管线**：下载任务启动时后台调用 `PlayUrlResolver` 完成 Spider `playerContent`、VIP `ParseBean` 或无头 WebView 嗅探，获取真实流地址与防盗链请求头（`User-Agent`、`Referer`、`Cookie`）；若断点续传时遇到防盗链 Token 过期（HTTP `401`/`403`/`410`），引擎自动重新解析刷新直链并无缝续传。
+2. **双流协议原生离线化**：
+   - **渐进式直链流（MP4 / MKV / FLV / TS 等）**：支持 HTTP `Range: bytes=<downloaded>-`（`206 Partial Content` 与 `416` 校验）单文件断点续传。
+   - **HLS `M3U8` 分片流**：自动解析 Master Playlist 优选最高带宽子流 ➔ 执行 `AdBlocker` 剔除插播广告切片 ➔ 下载 `#EXT-X-KEY`（AES-128 加密密钥）与 `#EXT-X-MAP`（fMP4 初始化段）至本地目录 ➔ 4 协程并发下载全部分片（单分片 3 次退避重试，支持分片级暂停/断点续下）➔ 生成将所有分片与密钥重写为本地文件绝对路径的 `local_index.m3u8`（附 `#EXT-X-ENDLIST`）。
+3. **前台通知服务与断网零缓冲连播**：
+   - 活跃下载期间自动拉起 `DownloadForegroundService`（`dataSync` 类型），通知栏实时展示下载任务数、总进度与实时网速，点击通知直达「离线缓存」页。
+   - 在 `DownloadScreen` 点击已缓存剧集时，自动将该剧所有已缓存集数组装为离线 `VodInfo` 列表，`MediaCacheManager` 通过 `DefaultDataSource.Factory` 直接读取本地 `file:///.../local_index.m3u8` 或本地视频文件，**飞行模式零网络秒开并支持上下集自动离线连播**。
 
-### 4.3 统一解析嗅探管线（`PlayUrlResolver`）
-彻底消除了旧版 `PlayActivity` 与 `PlayFragment` 两千余行重复解析逻辑，统一在协程与主线程安全调度下串联：
-`tvbox-xg:` P2P 转换 ➔ 迅雷 SDK 磁力/种子边下边播 ➔ Spider `playerContent` 获取 ➔ 四类 `ParseBean`（无头 `WebView`/`XWalkView` 资源拦截嗅探 + `clickSelector` 自动点击 + 备用嗅探队列自动回退、JSON 解析、`jsonExt`、`jsonExtMix`）➔ `M3U8.purify` 切片去插播广告 ➔ Base64 DASH MPD 本地代理 ➔ 外挂字幕与弹幕流绑定。
-
-### 4.4 电视遥控器（D-Pad）与手机触屏双模无卡顿设计
-- **GPU 硬件加速焦点态**：`TvFocusableSurface` 采用 `graphicsLayer` 执行焦点微缩放（`scaleX`/`scaleY`），不触发父级 Compose Layout 重排，配合唯一 `key`/`contentType` 与 Coil `RGB_565` 解码，在低配电视盒子上保持丝滑帧率。
-- **完整双模手势与按键**：
-  - **点播全屏**：遥控器左右键步进快进快退、确定键播放/暂停、菜单键选集、返回键逐级收起菜单/OSD/退回小窗；手机触屏单击显隐 OSD、双击暂停、**长按 2.0x 倍速快进**、**左半屏上下滑调亮度**、**右半屏上下滑调音量**、**水平滑动预览跳转进度**。
-  - **电视直播**：遥控器上下键秒换台（支持方向反转与跨组）、左右键切换同频道备用源、**数字键 `0-9` 直接输入台号选台**、确定键呼出三栏分组/频道/EPG 抽屉、菜单键呼出直播设置抽屉；触屏单击呼出频道抽屉、双击呼出直播设置。
+### 4.3 QuickJS `2021-03-27` 字节码对齐与加密 `csp.jar` 二进制 ABI 桥接
+1. **QuickJS 原生引擎（`BC_VERSION = 1` + 16 KB 对齐）**：`:quickjs` 模块内置官方 QuickJS `2021-03-27` C 源码，100% 兼容存量预编译字节码库与在线 `//DRPY`、`//bb` 爬虫，开启 `-Wl,-z,max-page-size=16384` 编译输出 `libquickjs-android-wrapper.so`。
+2. **原生加密 `csp.jar`（`DexNative` JNI）兼容**：保留仅含 2 个类的宿主二进制 ABI 桥接层 `com.github.catvod.crawler.Spider` 与 `SpiderDebug`，`JarLoader` 直接以原始字节码加载 `csp.jar` 并通过 `ExternalSpiderBridge` 桥接，确保含 C++ `FindClass("com/github/catvod/spider/DexNative")` + `InMemoryDexClassLoader` 壳保护的第三方爬虫 100% 稳定运行。

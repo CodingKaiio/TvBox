@@ -35,8 +35,25 @@ android {
         }
     }
 
-    flavorDimensions += ["abi"]
+    flavorDimensions += ["mode", "abi"]
     productFlavors {
+        tv {
+            dimension = "mode"
+            buildConfigField "boolean", "IS_MOBILE", "false"
+            manifestPlaceholders = [
+                    defaultScreenOrientation: "sensorLandscape",
+                    appLabel                : "@string/app_name"
+            ]
+        }
+        mobile {
+            dimension = "mode"
+            applicationIdSuffix ".mobile"
+            buildConfigField "boolean", "IS_MOBILE", "true"
+            manifestPlaceholders = [
+                    defaultScreenOrientation: "portrait",
+                    appLabel                : "TVBox 移动版"
+            ]
+        }
         armeabi {
             dimension = "abi"
             ndk {

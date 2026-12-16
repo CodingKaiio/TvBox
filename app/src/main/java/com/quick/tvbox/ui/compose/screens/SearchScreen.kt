@@ -15,15 +15,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.QrCode2
@@ -51,7 +55,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,8 +81,10 @@ import com.quick.tvbox.ui.compose.components.MediaPosterCard
 import com.quick.tvbox.ui.compose.components.QrCodeImage
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
+import com.quick.tvbox.ui.compose.components.TvFilterChip
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
+import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.SearchHelper
 import com.quick.tvbox.viewmodel.SourceViewModel
@@ -104,10 +112,13 @@ private val KEYBOARD_KEYS = listOf(
 @Composable
 fun SearchScreen(
     initialQuery: String,
+    showBackButton: Boolean = true,
     onNavigateDetail: (sourceKey: String, vodId: String) -> Unit,
     onNavigateFastSearch: (keyword: String) -> Unit,
     onBack: () -> Unit
 ) {
+    val isMobile = LocalIsMobile.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val vm: SourceViewModel = viewModel()
     val scope = rememberCoroutineScope()
 
@@ -166,6 +177,7 @@ fun SearchScreen(
     fun triggerSearch(word: String) {
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
+        keyboardController?.hide()
         query = trimmed
         activeSearchedWord = trimmed
         cancelActiveSearchRequests()
@@ -258,294 +270,420 @@ fun SearchScreen(
         }
     }
 
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 22.dp, vertical = 16.dp)
-    ) {
-        // ====== 左栏：输入面板 + 遥控器虚拟键盘 ======
+    @Composable
+    fun SearchResultsBody(posterColumns: Int) {
+        if (activeSearchedWord.isEmpty()) {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                if (searchHistories.isNotEmpty()) {
+                    item {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("历史搜索", color = Color(0xCCFFFFFF), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            TvActionButton(
+                                text = "清空",
+                                icon = Icons.Default.DeleteSweep,
+                                compact = true,
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        AppDataManager.get().searchDao.deleteAll()
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    item {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(searchHistories.take(15), key = { it.id }) { h ->
+                                TvFilterChip(
+                                    text = h.searchKeyWords ?: "",
+                                    selected = false,
+                                    onClick = { triggerSearch(h.searchKeyWords ?: "") }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (hotWords.isNotEmpty()) {
+                    item {
+                        Text("豆瓣热搜榜", color = Color(0xCCFFFFFF), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    val rowSize = if (isMobile) 2 else 3
+                    items(hotWords.chunked(rowSize)) { rowWords ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            rowWords.forEach { w ->
+                                TvActionButton(
+                                    text = w,
+                                    compact = isMobile,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { triggerSearch(w) }
+                                )
+                            }
+                            if (rowWords.size < rowSize) {
+                                repeat(rowSize - rowWords.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (searchResults.isEmpty()) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Text(
+                    text = if (pendingSiteCount > 0) "正在检索各大站点，请稍候..." else "未找到相关影视结果",
+                    color = Color(0x88FFFFFF),
+                    fontSize = 15.sp
+                )
+            }
+        } else if (isPosterView) {
+            val spacing = if (isMobile) 10.dp else 12.dp
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(posterColumns),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalArrangement = Arrangement.spacedBy(spacing),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                itemsIndexed(
+                    searchResults,
+                    key = { idx, v -> "${v.sourceKey}_${v.id}_$idx" },
+                    contentType = { _, _ -> "poster" }
+                ) { _, vod ->
+                    val sName = ApiConfig.get().getSource(vod.sourceKey)?.name ?: vod.sourceKey
+                    MediaPosterCard(
+                        title = vod.name ?: "",
+                        picUrl = vod.pic,
+                        note = vod.note,
+                        sourceBadge = sName,
+                        onClick = { openDetailFromSearch(vod) }
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(
+                    searchResults,
+                    key = { "${it.sourceKey}_${it.id}_${it.hashCode()}" }
+                ) { vod ->
+                    val sName = ApiConfig.get().getSource(vod.sourceKey)?.name ?: vod.sourceKey
+                    TvFocusableSurface(
+                        onClick = { openDetailFromSearch(vod) },
+                        focusScale = 1.01f,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "[$sName]  ${vod.name}",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!vod.note.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(vod.note, color = Color(0xBBFFFFFF), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (isMobile) {
+        // ====== 手机竖屏版：上搜索栏 + 下 3 列海报流纵向布局 ======
         Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
-                .width(310.dp)
-                .fillMaxHeight()
-                .background(Color(0x88161924), RoundedCornerShape(14.dp))
-                .padding(14.dp)
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                TvActionButton(
-                    text = "返回",
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    compact = true,
-                    onClick = onBack
+                if (showBackButton) {
+                    TvActionButton(
+                        text = "返回",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        compact = true,
+                        onClick = onBack
+                    )
+                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    placeholder = { Text("输入片名搜索全网...", fontSize = 13.sp) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { triggerSearch(query) }),
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            TvFocusableSurface(
+                                onClick = {
+                                    cancelActiveSearchRequests()
+                                    query = ""
+                                    activeSearchedWord = ""
+                                    searchResults.clear()
+                                },
+                                defaultBg = Color.Transparent,
+                                focusBorderWidth = 0.dp,
+                                contentPadding = PaddingValues(4.dp)
+                            ) {
+                                Icon(Icons.Default.Clear, contentDescription = "清空", tint = Color(0xAAFFFFFF), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else null,
+                    modifier = Modifier.weight(1f)
                 )
                 TvActionButton(
-                    text = "扫码输入",
-                    icon = Icons.Default.QrCode2,
+                    text = "搜索",
+                    icon = Icons.Default.Search,
+                    selected = true,
                     compact = true,
-                    onClick = { showQrDialog = true }
+                    onClick = { triggerSearch(query) }
                 )
                 TvActionButton(
-                    text = "搜索源",
+                    text = "源",
                     icon = Icons.Default.Tune,
                     compact = true,
                     onClick = { showSourcesDialog = true }
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    placeholder = { Text("输入片名或拼音首字母") },
-                    modifier = Modifier.weight(1f)
-                )
-                TvActionButton(
-                    text = "搜",
-                    icon = Icons.Default.Search,
-                    selected = true,
-                    compact = true,
-                    onClick = { triggerSearch(query) }
-                )
-            }
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // 6列遥控器虚拟键盘
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(6),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                itemsIndexed(KEYBOARD_KEYS, key = { _, k -> k }) { _, keyLabel ->
-                    TvFocusableSurface(
-                        onClick = {
-                            when (keyLabel) {
-                                "清空" -> {
-                                    query = ""
-                                    activeSearchedWord = ""
-                                    searchResults.clear()
-                                }
-                                "退格" -> {
-                                    if (query.isNotEmpty()) {
-                                        query = query.dropLast(1)
-                                    }
-                                }
-                                else -> {
-                                    query += keyLabel
-                                }
-                            }
-                        },
-                        contentPadding = PaddingValues(vertical = 8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = keyLabel,
-                            color = Color.White,
-                            fontSize = if (keyLabel.length > 1) 11.sp else 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
-                    }
-                }
-            }
-        }
-
-        // ====== 右栏：历史/热搜词 或 流式搜索结果 ======
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            if (activeSearchedWord.isNotEmpty()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = if (activeSearchedWord.isEmpty()) "搜索历史与热门影视"
-                        else "「$activeSearchedWord」搜索结果 (${searchResults.size})",
-                        color = Color.White,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (pendingSiteCount > 0) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "共 ${searchResults.size} 条结果",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
-                        Text("剩余 $pendingSiteCount 站...", color = Color(0xAAFFFFFF), fontSize = 12.sp)
+                        if (pendingSiteCount > 0) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text("剩余$pendingSiteCount", color = Color(0x99FFFFFF), fontSize = 11.sp)
+                        }
                     }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (activeSearchedWord.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TvActionButton(
-                            text = "快搜分栏",
+                            text = "按站分栏",
                             compact = true,
                             onClick = { onNavigateFastSearch(activeSearchedWord) }
                         )
-                    }
-                    TvActionButton(
-                        text = if (isPosterView) "海报" else "列表",
-                        icon = if (isPosterView) Icons.Default.GridView else Icons.Default.ViewList,
-                        compact = true,
-                        onClick = {
-                            isPosterView = !isPosterView
-                            Hawk.put(HawkConfig.SEARCH_VIEW, if (isPosterView) 1 else 0)
-                        }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (activeSearchedWord.isEmpty()) {
-                // 未发起搜索时展示搜索历史与热搜榜
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    if (searchHistories.isNotEmpty()) {
-                        item {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("历史搜索", color = Color(0xCCFFFFFF), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                TvActionButton(
-                                    text = "清空历史",
-                                    icon = Icons.Default.DeleteSweep,
-                                    compact = true,
-                                    onClick = {
-                                        scope.launch(Dispatchers.IO) {
-                                            AppDataManager.get().searchDao.deleteAll()
-                                        }
-                                    }
-                                )
+                        TvActionButton(
+                            text = if (isPosterView) "海报" else "列表",
+                            compact = true,
+                            onClick = {
+                                isPosterView = !isPosterView
+                                Hawk.put(HawkConfig.SEARCH_VIEW, if (isPosterView) 1 else 0)
                             }
-                        }
-                        item {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                searchHistories.take(8).forEach { h ->
-                                    TvActionButton(
-                                        text = h.searchKeyWords ?: "",
-                                        compact = true,
-                                        onClick = { triggerSearch(h.searchKeyWords ?: "") }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (hotWords.isNotEmpty()) {
-                        item {
-                            Text("豆瓣热搜榜", color = Color(0xCCFFFFFF), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        items(hotWords.chunked(3)) { rowWords ->
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                rowWords.forEach { w ->
-                                    TvActionButton(
-                                        text = w,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { triggerSearch(w) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            } else if (searchResults.isEmpty()) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Text(
-                        text = if (pendingSiteCount > 0) "正在检索各大站点，请稍候..." else "未找到相关影视结果",
-                        color = Color(0x88FFFFFF),
-                        fontSize = 15.sp
-                    )
-                }
-            } else if (isPosterView) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    itemsIndexed(
-                        searchResults,
-                        key = { idx, v -> "${v.sourceKey}_${v.id}_$idx" },
-                        contentType = { _, _ -> "poster" }
-                    ) { _, vod ->
-                        val sName = ApiConfig.get().getSource(vod.sourceKey)?.name ?: vod.sourceKey
-                        MediaPosterCard(
-                            title = vod.name ?: "",
-                            picUrl = vod.pic,
-                            note = vod.note,
-                            sourceBadge = sName,
-                            onClick = { openDetailFromSearch(vod) }
                         )
                     }
                 }
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                    modifier = Modifier.fillMaxSize()
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                SearchResultsBody(posterColumns = 3)
+            }
+        }
+    } else {
+        // ====== 电视横屏版：左遥控器虚拟键盘 + 右流式结果分栏布局 ======
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 22.dp, vertical = 16.dp)
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .width(310.dp)
+                    .fillMaxHeight()
+                    .background(Color(0x88161924), RoundedCornerShape(14.dp))
+                    .padding(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(
-                        searchResults,
-                        key = { "${it.sourceKey}_${it.id}_${it.hashCode()}" }
-                    ) { vod ->
-                        val sName = ApiConfig.get().getSource(vod.sourceKey)?.name ?: vod.sourceKey
+                    TvActionButton(
+                        text = "返回",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        compact = true,
+                        onClick = onBack
+                    )
+                    TvActionButton(
+                        text = "扫码输入",
+                        icon = Icons.Default.QrCode2,
+                        compact = true,
+                        onClick = { showQrDialog = true }
+                    )
+                    TvActionButton(
+                        text = "搜索源",
+                        icon = Icons.Default.Tune,
+                        compact = true,
+                        onClick = { showSourcesDialog = true }
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        placeholder = { Text("输入片名或拼音首字母") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    TvActionButton(
+                        text = "搜",
+                        icon = Icons.Default.Search,
+                        selected = true,
+                        compact = true,
+                        onClick = { triggerSearch(query) }
+                    )
+                }
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(6),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    itemsIndexed(KEYBOARD_KEYS, key = { _, k -> k }) { _, keyLabel ->
                         TvFocusableSurface(
-                            onClick = { openDetailFromSearch(vod) },
-                            focusScale = 1.01f,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            onClick = {
+                                when (keyLabel) {
+                                    "清空" -> {
+                                        query = ""
+                                        activeSearchedWord = ""
+                                        searchResults.clear()
+                                    }
+                                    "退格" -> {
+                                        if (query.isNotEmpty()) {
+                                            query = query.dropLast(1)
+                                        }
+                                    }
+                                    else -> {
+                                        query += keyLabel
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(vertical = 8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "[$sName]  ${vod.name}",
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (!vod.note.isNullOrBlank()) {
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Text(vod.note, color = Color(0xBBFFFFFF), fontSize = 13.sp)
-                                }
-                            }
+                            Text(
+                                text = keyLabel,
+                                color = Color.White,
+                                fontSize = if (keyLabel.length > 1) 11.sp else 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
                         }
                     }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = if (activeSearchedWord.isEmpty()) "搜索历史与热门影视"
+                            else "「$activeSearchedWord」搜索结果 (${searchResults.size})",
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (pendingSiteCount > 0) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text("剩余 $pendingSiteCount 站...", color = Color(0xAAFFFFFF), fontSize = 12.sp)
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (activeSearchedWord.isNotEmpty()) {
+                            TvActionButton(
+                                text = "快搜分栏",
+                                compact = true,
+                                onClick = { onNavigateFastSearch(activeSearchedWord) }
+                            )
+                        }
+                        TvActionButton(
+                            text = if (isPosterView) "海报" else "列表",
+                            icon = if (isPosterView) Icons.Default.GridView else Icons.Default.ViewList,
+                            compact = true,
+                            onClick = {
+                                isPosterView = !isPosterView
+                                Hawk.put(HawkConfig.SEARCH_VIEW, if (isPosterView) 1 else 0)
+                            }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Box(modifier = Modifier.weight(1f)) {
+                    SearchResultsBody(posterColumns = 4)
                 }
             }
         }
@@ -627,8 +765,9 @@ private fun SearchSourcesCheckboxDialog(
                 )
             }
 
+            val isMobile = LocalIsMobile.current
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+                columns = GridCells.Fixed(if (isMobile) 2 else 3),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier

@@ -59,6 +59,7 @@ import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvFilterChip
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
+import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.SearchHelper
 import com.quick.tvbox.viewmodel.SourceViewModel
 import kotlinx.coroutines.Dispatchers
@@ -181,15 +182,19 @@ fun FastSearchScreen(
         }
     }
 
+    val isMobile = LocalIsMobile.current
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 22.dp, vertical = 16.dp)
+            .padding(
+                horizontal = if (isMobile) 14.dp else 22.dp,
+                vertical = if (isMobile) 10.dp else 16.dp
+            )
     ) {
         // 顶部返回与分词切换栏
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             TvActionButton(
@@ -198,12 +203,14 @@ fun FastSearchScreen(
                 compact = true,
                 onClick = onBack
             )
-            Text(
-                text = "快速聚搜：",
-                color = Color.White,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold
-            )
+            if (!isMobile) {
+                Text(
+                    text = "快速聚搜：",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
@@ -220,69 +227,24 @@ fun FastSearchScreen(
                 CircularProgressIndicator(
                     strokeWidth = 2.dp,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
-                Text("检索中($pendingCount)", color = Color(0xBBFFFFFF), fontSize = 13.sp)
+                Text(
+                    text = if (isMobile) "$pendingCount" else "检索中($pendingCount)",
+                    color = Color(0xBBFFFFFF),
+                    fontSize = 12.sp
+                )
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            // 左侧命中站点列表过滤栏
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .width(210.dp)
-                    .fillMaxHeight()
-                    .background(Color(0x88161924), RoundedCornerShape(12.dp))
-                    .padding(10.dp)
-            ) {
-                item(key = "_ALL_") {
-                    TvFocusableSurface(
-                        onClick = { selectedSourceFilter = "_ALL_" },
-                        selected = selectedSourceFilter == "_ALL_",
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "全部站点 (${allHits.size})",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                val sourceEntries = sourceCounts.entries.toList()
-                items(sourceEntries, key = { it.key }) { (sKey, count) ->
-                    val sName = ApiConfig.get().getSource(sKey)?.name ?: sKey
-                    TvFocusableSurface(
-                        onClick = { selectedSourceFilter = sKey },
-                        selected = selectedSourceFilter == sKey,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "$sName ($count)",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            // 右侧海报网格
+        @Composable
+        fun FastSearchGrid(columns: Int, modifier: Modifier = Modifier) {
             if (displayedVideos.isEmpty()) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
+                    modifier = modifier
                 ) {
                     Text(
                         text = if (pendingCount > 0) "正在全网并发检索「$activeWord」..." else "暂无匹配的影视资源",
@@ -291,14 +253,13 @@ fun FastSearchScreen(
                     )
                 }
             } else {
+                val spacing = if (isMobile) 10.dp else 12.dp
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    columns = GridCells.Fixed(columns),
+                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                    verticalArrangement = Arrangement.spacedBy(spacing),
                     contentPadding = PaddingValues(bottom = 16.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
+                    modifier = modifier
                 ) {
                     itemsIndexed(
                         displayedVideos,
@@ -319,6 +280,86 @@ fun FastSearchScreen(
                         )
                     }
                 }
+            }
+        }
+
+        val sourceEntries = sourceCounts.entries.toList()
+        if (isMobile) {
+            // 手机竖屏版：横向站点筛选胶囊栏 + 3列海报网格
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                item(key = "_ALL_") {
+                    TvFilterChip(
+                        text = "全部 (${allHits.size})",
+                        selected = selectedSourceFilter == "_ALL_",
+                        onClick = { selectedSourceFilter = "_ALL_" }
+                    )
+                }
+                items(sourceEntries, key = { it.key }) { (sKey, count) ->
+                    val sName = ApiConfig.get().getSource(sKey)?.name ?: sKey
+                    TvFilterChip(
+                        text = "$sName ($count)",
+                        selected = selectedSourceFilter == sKey,
+                        onClick = { selectedSourceFilter = sKey }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            FastSearchGrid(columns = 3, modifier = Modifier.fillMaxSize())
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .width(210.dp)
+                        .fillMaxHeight()
+                        .background(Color(0x88161924), RoundedCornerShape(12.dp))
+                        .padding(10.dp)
+                ) {
+                    item(key = "_ALL_") {
+                        TvFocusableSurface(
+                            onClick = { selectedSourceFilter = "_ALL_" },
+                            selected = selectedSourceFilter == "_ALL_",
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "全部站点 (${allHits.size})",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    items(sourceEntries, key = { it.key }) { (sKey, count) ->
+                        val sName = ApiConfig.get().getSource(sKey)?.name ?: sKey
+                        TvFocusableSurface(
+                            onClick = { selectedSourceFilter = sKey },
+                            selected = selectedSourceFilter == sKey,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "$sName ($count)",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                FastSearchGrid(
+                    columns = 4,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
             }
         }
     }

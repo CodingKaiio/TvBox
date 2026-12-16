@@ -1,9 +1,12 @@
 package com.quick.tvbox
 
 import android.Manifest
+import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -42,13 +45,35 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_NAV_TARGET = "extra_nav_target"
         const val TARGET_SEARCH = "search"
         const val TARGET_DETAIL = "detail"
+        const val TARGET_DOWNLOADS = "downloads"
+
+        fun setLandscapeFullscreen(activity: Activity?, landscapeFullscreen: Boolean) {
+            val act = activity ?: return
+            if (!BuildConfig.IS_MOBILE) {
+                if (act is MainActivity) act.applySystemBarsMode(immersiveHidden = true)
+                return
+            }
+            val desiredOrientation = if (landscapeFullscreen) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            if (act.requestedOrientation != desiredOrientation) {
+                act.requestedOrientation = desiredOrientation
+            }
+            if (act is MainActivity) {
+                act.isMobileLandscapeVideo = landscapeFullscreen
+                act.applySystemBarsMode(immersiveHidden = landscapeFullscreen)
+            }
+        }
     }
 
     private var navControllerRef: NavHostController? = null
+    private var isMobileLandscapeVideo: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applyImmersiveFullScreen()
+        applySystemBarsMode(immersiveHidden = !BuildConfig.IS_MOBILE || isMobileLandscapeVideo)
         requestAndroid17LocalNetworkPermissionIfNeeded()
 
         // 启动双局域网 HTTP 服务
@@ -76,7 +101,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        applyImmersiveFullScreen()
+        applySystemBarsMode(immersiveHidden = !BuildConfig.IS_MOBILE || isMobileLandscapeVideo)
         PlaybackService.stopIfRunning()
     }
 
@@ -146,6 +171,10 @@ class MainActivity : ComponentActivity() {
                 }
                 return
             }
+            TARGET_DOWNLOADS -> {
+                nav.navigate(AppRoutes.DOWNLOADS) { launchSingleTop = true }
+                return
+            }
         }
 
         // 支持外部文件管理器/浏览器通过 ACTION_VIEW 直接调用 TVBox 播放视频流
@@ -158,7 +187,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applyImmersiveFullScreen() {
+    internal fun applySystemBarsMode(immersiveHidden: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val lp = window.attributes
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -166,9 +195,17 @@ class MainActivity : ComponentActivity() {
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        if (immersiveHidden) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     private fun requestAndroid17LocalNetworkPermissionIfNeeded() {

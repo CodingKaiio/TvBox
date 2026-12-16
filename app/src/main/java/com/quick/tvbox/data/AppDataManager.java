@@ -75,6 +75,47 @@ public class AppDataManager {
             }
         }
     };
+    static final Migration MIGRATION_3_4 = new Migration(3, 4) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase database) {
+            try {
+                database.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `vod_download` (" +
+                                "`taskId` TEXT NOT NULL, " +
+                                "`sourceKey` TEXT NOT NULL, " +
+                                "`sourceName` TEXT NOT NULL, " +
+                                "`vodId` TEXT NOT NULL, " +
+                                "`vodName` TEXT NOT NULL, " +
+                                "`vodPic` TEXT NOT NULL, " +
+                                "`playFlag` TEXT NOT NULL, " +
+                                "`episodeName` TEXT NOT NULL, " +
+                                "`episodeIndex` INTEGER NOT NULL, " +
+                                "`rawEpisodeUrl` TEXT NOT NULL, " +
+                                "`resolvedMediaUrl` TEXT NOT NULL, " +
+                                "`headersJson` TEXT NOT NULL, " +
+                                "`streamType` INTEGER NOT NULL, " +
+                                "`status` INTEGER NOT NULL, " +
+                                "`downloadedBytes` INTEGER NOT NULL, " +
+                                "`totalBytes` INTEGER NOT NULL, " +
+                                "`completedSegments` INTEGER NOT NULL, " +
+                                "`totalSegments` INTEGER NOT NULL, " +
+                                "`progressPermille` INTEGER NOT NULL, " +
+                                "`speedBytesPerSec` INTEGER NOT NULL, " +
+                                "`saveDirPath` TEXT NOT NULL, " +
+                                "`localPlayPath` TEXT NOT NULL, " +
+                                "`errorMsg` TEXT NOT NULL, " +
+                                "`createdAt` INTEGER NOT NULL, " +
+                                "`updatedAt` INTEGER NOT NULL, " +
+                                "PRIMARY KEY(`taskId`))"
+                );
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_vod_download_sourceKey_vodId` ON `vod_download` (`sourceKey`, `vodId`)");
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_vod_download_status` ON `vod_download` (`status`)");
+            } catch (SQLiteException e) {
+                e.printStackTrace();
+            }
+        }
+    };
+
     static String dbPath() {
         return DB_NAME + ".v" + DB_FILE_VERSION + ".db";
     }
@@ -88,6 +129,8 @@ public class AppDataManager {
                     .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
                     .addMigrations(MIGRATION_1_2)
                     .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_3_4)
+                    .fallbackToDestructiveMigrationOnDowngrade()
                     .addCallback(new RoomDatabase.Callback() {
                         @Override
                         public void onCreate(@NonNull SupportSQLiteDatabase db) {

@@ -568,7 +568,14 @@ class PlayUrlResolver(
     }
 
     private fun purifyAndEmit(rawUrl: String, headers: Map<String, String>) {
-        var finalUrl = rawUrl.trim()
+        var finalUrl = DefaultConfig.checkReplaceProxy(rawUrl.trim())
+        if (RemoteServer.serverPort != 9978 && finalUrl.startsWith("http://127.0.0.1:9978/proxy")) {
+            finalUrl = finalUrl.replaceFirst("http://127.0.0.1:9978/proxy", "http://127.0.0.1:${RemoteServer.serverPort}/proxy")
+        }
+        if (finalUrl.startsWith("file://") || finalUrl.startsWith("content://") || finalUrl.startsWith("/")) {
+            emitResolved(finalUrl, headers)
+            return
+        }
         if (finalUrl.startsWith("data:application/dash+xml;base64,")) {
             val base64Mpd = finalUrl.substringAfter("base64,", "")
             App.getInstance().dashData = base64Mpd

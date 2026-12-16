@@ -18,10 +18,19 @@ public class Danmu {
     private List<Data> data;
 
     public static Danmu fromXml(String str) {
+        if (TextUtils.isEmpty(str)) {
+            return new Danmu();
+        }
+        String trimmed = str.trim();
+        if (trimmed.startsWith("\uFEFF")) {
+            trimmed = trimmed.substring(1).trim();
+        }
+        if (!trimmed.startsWith("<")) {
+            return new Danmu();
+        }
         try {
-            return new Persister().read(Danmu.class, str);
-        } catch (Exception e) {
-            e.printStackTrace();
+            return new Persister().read(Danmu.class, trimmed);
+        } catch (Exception ignored) {
             return new Danmu();
         }
     }

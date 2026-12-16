@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,6 +55,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +85,7 @@ fun TvFocusableSurface(
     selected: Boolean = false,
     enabled: Boolean = true,
     focusScale: Float = 1.05f,
+    focusBorderWidth: Dp = 2.dp,
     shape: Shape = RoundedCornerShape(10.dp),
     defaultBg: Color = Color(0x33FFFFFF),
     selectedBg: Color? = null,
@@ -110,7 +113,7 @@ fun TvFocusableSurface(
         selected -> palette.primary
         else -> Color(0x22FFFFFF)
     }
-    val borderWidth = if (isFocused && enabled) 2.dp else 1.dp
+    val borderWidth = if (isFocused && enabled) focusBorderWidth else if (focusBorderWidth == 0.dp) 0.dp else 1.dp
 
     Box(
         modifier = modifier
@@ -378,17 +381,23 @@ fun TvAdaptiveDialog(
     width: Dp = 540.dp,
     content: @Composable () -> Unit
 ) {
+    val config = LocalConfiguration.current
+    val maxDialogWidth = (config.screenWidthDp - 24).coerceAtLeast(280).dp
+    val maxDialogHeight = (config.screenHeightDp - 48).coerceAtLeast(260).dp
+    val effectiveWidth = if (width > maxDialogWidth) maxDialogWidth else width
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
             modifier = Modifier
-                .width(width)
+                .width(effectiveWidth)
+                .heightIn(max = maxDialogHeight)
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color(0xF51A1D29))
                 .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp))
-                .padding(20.dp)
+                .padding(if (effectiveWidth < 420.dp) 14.dp else 20.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -398,8 +407,11 @@ fun TvAdaptiveDialog(
                 Text(
                     text = title,
                     color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = if (effectiveWidth < 420.dp) 16.sp else 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
                 TvActionButton(
                     text = "关闭",
@@ -408,7 +420,7 @@ fun TvAdaptiveDialog(
                     onClick = onDismiss
                 )
             }
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             content()
         }
     }

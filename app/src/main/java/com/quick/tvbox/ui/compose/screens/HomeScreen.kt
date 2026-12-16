@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.FolderShared
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -89,6 +91,7 @@ import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
 import com.quick.tvbox.ui.compose.components.TvFilterChip
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
+import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.DefaultConfig
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.UA
@@ -118,12 +121,14 @@ fun HomeScreen(
     onNavigateDrive: () -> Unit,
     onNavigateHistory: () -> Unit,
     onNavigateCollect: () -> Unit,
+    onNavigateDownloads: () -> Unit = {},
     onNavigatePush: () -> Unit,
     onNavigateApps: () -> Unit,
     onNavigateSettings: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val isMobile = LocalIsMobile.current
     val sourceVm: SourceViewModel = viewModel()
     val scope = rememberCoroutineScope()
 
@@ -537,43 +542,58 @@ fun HomeScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .padding(
+                horizontal = if (isMobile) 14.dp else 24.dp,
+                vertical = if (isMobile) 10.dp else 16.dp
+            )
     ) {
-        // ====== 1. 顶部状态与站点栏 ======
+        // ====== 1. 顶部状态与站点栏（手机竖屏专属顶栏 vs 电视端状态栏） ======
         val homeSourceName = remember(currentSourceKey, isConfigLoading) {
             ApiConfig.get().homeSourceBean?.name ?: "TVBox"
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        if (isMobile) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 TvActionButton(
-                    text = if (showSourceInHeader) "站点：$homeSourceName" else "TVBox",
+                    text = "$homeSourceName ▾",
                     icon = Icons.Default.Storage,
                     selected = true,
+                    compact = true,
                     onClick = { showSourcePicker = true }
                 )
-                if (searchInTop) {
-                    TvActionButton(
-                        text = "搜索",
-                        icon = Icons.Default.Search,
-                        compact = true,
-                        onClick = { onNavigateSearch("") }
-                    )
+
+                // 移动端顶栏沉浸式圆角搜索入口框
+                TvFocusableSurface(
+                    onClick = { onNavigateSearch("") },
+                    focusScale = 1.0f,
+                    shape = RoundedCornerShape(20.dp),
+                    defaultBg = Color(0xCC1E2233),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "搜索",
+                            tint = Color(0x99FFFFFF),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isConfigLoading || isSortLoading) loadingStatusText else "搜索全网影视...",
+                            color = Color(0x99FFFFFF),
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                if (menuInTop) {
-                    TvActionButton(
-                        text = "设置",
-                        icon = Icons.Default.Settings,
-                        compact = true,
-                        onClick = onNavigateSettings
-                    )
-                }
+
                 if (selectedSortId != "my0") {
                     val activeSort = sortList.firstOrNull { it.id == selectedSortId }
                     if (!activeSort?.filters.isNullOrEmpty()) {
@@ -585,41 +605,87 @@ fun HomeScreen(
                             onClick = { showFilterPanel = !showFilterPanel }
                         )
                     }
-                } else {
-                    TvActionButton(
-                        text = if (homeGridStyle) "网格视图" else "横排视图",
-                        icon = if (homeGridStyle) Icons.Default.GridView else Icons.Default.ViewList,
-                        compact = true,
-                        onClick = {
-                            homeGridStyle = !homeGridStyle
-                            Hawk.put(HawkConfig.HOME_REC_STYLE, homeGridStyle)
-                        }
-                    )
                 }
             }
-
+        } else {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                if (isConfigLoading || isSortLoading) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    TvActionButton(
+                        text = if (showSourceInHeader) "站点：$homeSourceName" else "TVBox",
+                        icon = Icons.Default.Storage,
+                        selected = true,
+                        onClick = { showSourcePicker = true }
                     )
-                    Text(loadingStatusText, color = Color(0xCCFFFFFF), fontSize = 13.sp)
+                    if (searchInTop) {
+                        TvActionButton(
+                            text = "搜索",
+                            icon = Icons.Default.Search,
+                            compact = true,
+                            onClick = { onNavigateSearch("") }
+                        )
+                    }
+                    if (menuInTop) {
+                        TvActionButton(
+                            text = "设置",
+                            icon = Icons.Default.Settings,
+                            compact = true,
+                            onClick = onNavigateSettings
+                        )
+                    }
+                    if (selectedSortId != "my0") {
+                        val activeSort = sortList.firstOrNull { it.id == selectedSortId }
+                        if (!activeSort?.filters.isNullOrEmpty()) {
+                            TvActionButton(
+                                text = if (activeFilterSelections.isEmpty()) "筛选" else "筛选(${activeFilterSelections.size})",
+                                icon = Icons.Default.FilterList,
+                                compact = true,
+                                selected = showFilterPanel || activeFilterSelections.isNotEmpty(),
+                                onClick = { showFilterPanel = !showFilterPanel }
+                            )
+                        }
+                    } else {
+                        TvActionButton(
+                            text = if (homeGridStyle) "网格视图" else "横排视图",
+                            icon = if (homeGridStyle) Icons.Default.GridView else Icons.Default.ViewList,
+                            compact = true,
+                            onClick = {
+                                homeGridStyle = !homeGridStyle
+                                Hawk.put(HawkConfig.HOME_REC_STYLE, homeGridStyle)
+                            }
+                        )
+                    }
                 }
-                Text(
-                    text = clockText,
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (isConfigLoading || isSortLoading) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(loadingStatusText, color = Color(0xCCFFFFFF), fontSize = 13.sp)
+                    }
+                    Text(
+                        text = clockText,
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(if (isMobile) 10.dp else 12.dp))
 
         // ====== 2. 横向分类导航 Tab 栏 ======
         if (sortList.isNotEmpty()) {
@@ -672,6 +738,7 @@ fun HomeScreen(
                 onNavigateSearch = { onNavigateSearch("") },
                 onNavigateHistory = onNavigateHistory,
                 onNavigateCollect = onNavigateCollect,
+                onNavigateDownloads = onNavigateDownloads,
                 onNavigatePush = onNavigatePush,
                 onNavigateDrive = onNavigateDrive,
                 onNavigateApps = onNavigateApps,
@@ -743,48 +810,55 @@ private fun HomeDashboardContent(
     onNavigateSearch: () -> Unit,
     onNavigateHistory: () -> Unit,
     onNavigateCollect: () -> Unit,
+    onNavigateDownloads: () -> Unit,
     onNavigatePush: () -> Unit,
     onNavigateDrive: () -> Unit,
     onNavigateApps: () -> Unit,
     onNavigateSettings: () -> Unit
 ) {
+    val isMobile = LocalIsMobile.current
     Column(modifier = Modifier.fillMaxSize()) {
-        // 快捷功能入口卡片行
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            item(key = "live") {
-                TvActionButton(text = "电视直播", icon = Icons.Default.LiveTv, onClick = onNavigateLive)
-            }
-            if (!searchInTop) {
-                item(key = "search") {
-                    TvActionButton(text = "全网搜索", icon = Icons.Default.Search, onClick = onNavigateSearch)
+        // 电视端展示快捷功能卡片行（手机竖屏版已由底部导航栏与「我的」页统一承载）
+        if (!isMobile) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                item(key = "live") {
+                    TvActionButton(text = "电视直播", icon = Icons.Default.LiveTv, onClick = onNavigateLive)
+                }
+                if (!searchInTop) {
+                    item(key = "search") {
+                        TvActionButton(text = "全网搜索", icon = Icons.Default.Search, onClick = onNavigateSearch)
+                    }
+                }
+                item(key = "history") {
+                    TvActionButton(text = "观看历史", icon = Icons.Default.History, onClick = onNavigateHistory)
+                }
+                item(key = "collect") {
+                    TvActionButton(text = "我的收藏", icon = Icons.Default.Favorite, onClick = onNavigateCollect)
+                }
+                item(key = "downloads") {
+                    TvActionButton(text = "离线缓存", icon = Icons.Default.CloudDownload, onClick = onNavigateDownloads)
+                }
+                item(key = "push") {
+                    TvActionButton(text = "远程推送", icon = Icons.Default.Cast, onClick = onNavigatePush)
+                }
+                item(key = "drive") {
+                    TvActionButton(text = "网盘媒体", icon = Icons.Default.FolderShared, onClick = onNavigateDrive)
+                }
+                item(key = "apps") {
+                    TvActionButton(text = "应用中心", icon = Icons.Default.Apps, onClick = onNavigateApps)
+                }
+                if (!menuInTop) {
+                    item(key = "settings") {
+                        TvActionButton(text = "系统设置", icon = Icons.Default.Settings, onClick = onNavigateSettings)
+                    }
                 }
             }
-            item(key = "history") {
-                TvActionButton(text = "观看历史", icon = Icons.Default.History, onClick = onNavigateHistory)
-            }
-            item(key = "collect") {
-                TvActionButton(text = "我的收藏", icon = Icons.Default.Favorite, onClick = onNavigateCollect)
-            }
-            item(key = "push") {
-                TvActionButton(text = "远程推送", icon = Icons.Default.Cast, onClick = onNavigatePush)
-            }
-            item(key = "drive") {
-                TvActionButton(text = "网盘媒体", icon = Icons.Default.FolderShared, onClick = onNavigateDrive)
-            }
-            item(key = "apps") {
-                TvActionButton(text = "应用中心", icon = Icons.Default.Apps, onClick = onNavigateApps)
-            }
-            if (!menuInTop) {
-                item(key = "settings") {
-                    TvActionButton(text = "系统设置", icon = Icons.Default.Settings, onClick = onNavigateSettings)
-                }
-            }
-        }
 
-        Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+        }
 
         if (!configErrorMsg.isNullOrEmpty()) {
             Row(
@@ -856,11 +930,13 @@ private fun HomeDashboardContent(
                     fontSize = 15.sp
                 )
             }
-        } else if (homeGridStyle) {
+        } else if (homeGridStyle || isMobile) {
+            val gridCols = if (isMobile) 3 else 5
+            val spacing = if (isMobile) 10.dp else 14.dp
             LazyVerticalGrid(
-                columns = GridCells.Fixed(5),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                columns = GridCells.Fixed(gridCols),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalArrangement = Arrangement.spacedBy(spacing),
                 contentPadding = PaddingValues(bottom = 16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -984,11 +1060,14 @@ private fun CategoryGridContent(
                 Text("当前分类暂无数据", color = Color(0x88FFFFFF), fontSize = 15.sp)
             }
         } else {
+            val isMobile = LocalIsMobile.current
+            val gridCols = if (isMobile) 3 else 5
+            val spacing = if (isMobile) 10.dp else 14.dp
             LazyVerticalGrid(
                 state = gridState,
-                columns = GridCells.Fixed(5),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                columns = GridCells.Fixed(gridCols),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalArrangement = Arrangement.spacedBy(spacing),
                 contentPadding = PaddingValues(bottom = 20.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
@@ -1038,8 +1117,9 @@ private fun SourcePickerDialog(
                 placeholder = { Text("输入站点名称快速检索...") },
                 modifier = Modifier.fillMaxWidth()
             )
+            val isMobile = LocalIsMobile.current
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+                columns = GridCells.Fixed(if (isMobile) 2 else 3),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier

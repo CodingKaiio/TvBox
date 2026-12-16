@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.orhanobut.hawk.Hawk
+import com.quick.tvbox.BuildConfig
 import com.quick.tvbox.R
 import com.quick.tvbox.api.ApiConfig
 import com.quick.tvbox.event.AppEvent
@@ -136,6 +137,7 @@ val TvBoxPalettes: List<TvBoxThemePalette> = listOf(
 )
 
 val LocalTvBoxPalette = staticCompositionLocalOf { TvBoxPalettes[0] }
+val LocalIsMobile = staticCompositionLocalOf { BuildConfig.IS_MOBILE }
 
 @Composable
 fun TvBoxTheme(
@@ -208,8 +210,14 @@ fun TvBoxTheme(
         val baseDensity = LocalDensity.current
         val widthPx = constraints.maxWidth.toFloat()
         val heightPx = constraints.maxHeight.toFloat()
-        val adaptiveDensity = remember(widthPx, heightPx, baseDensity.fontScale) {
-            if (widthPx > 0f && heightPx > 0f) {
+        val adaptiveDensity = remember(widthPx, heightPx, baseDensity.density, baseDensity.fontScale) {
+            if (BuildConfig.IS_MOBILE) {
+                // 手机竖屏版使用设备原生触屏像素密度，保证 48dp 标准触控热区与清晰排版
+                Density(
+                    density = baseDensity.density,
+                    fontScale = baseDensity.fontScale.coerceIn(0.9f, 1.12f)
+                )
+            } else if (widthPx > 0f && heightPx > 0f) {
                 val targetDensity = min(widthPx / 960f, heightPx / 540f).coerceIn(1.0f, 4.5f)
                 Density(density = targetDensity, fontScale = 1.0f)
             } else {
@@ -219,7 +227,8 @@ fun TvBoxTheme(
 
         CompositionLocalProvider(
             LocalDensity provides adaptiveDensity,
-            LocalTvBoxPalette provides palette
+            LocalTvBoxPalette provides palette,
+            LocalIsMobile provides BuildConfig.IS_MOBILE
         ) {
             MaterialTheme(
                 colorScheme = colorScheme,

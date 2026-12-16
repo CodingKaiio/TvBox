@@ -1,5 +1,6 @@
 package com.quick.tvbox.ui.compose.screens
 
+import android.app.Activity
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -53,6 +54,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.lzy.okgo.OkGo
 import com.orhanobut.hawk.Hawk
+import com.quick.tvbox.MainActivity
 import com.quick.tvbox.api.ApiConfig
 import com.quick.tvbox.bean.LiveChannelGroup
 import com.quick.tvbox.bean.LiveChannelItem
@@ -93,6 +95,14 @@ fun LivePlayScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
+
+    DisposableEffect(activity) {
+        MainActivity.setLandscapeFullscreen(activity, true)
+        onDispose {
+            MainActivity.setLandscapeFullscreen(activity, false)
+        }
+    }
     val engine = remember { ExoPlayerEngine.getShared(context) }
     val uiState by engine.uiState.collectAsState()
     val rootFocusRequester = remember { FocusRequester() }

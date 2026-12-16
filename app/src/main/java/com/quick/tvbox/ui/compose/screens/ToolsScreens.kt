@@ -12,6 +12,8 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +73,7 @@ import com.quick.tvbox.ui.compose.components.QrCodeImage
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
+import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.HistoryHelper
 import com.quick.tvbox.util.LocalIPAddress
@@ -87,6 +90,7 @@ fun HistoryScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val isMobile = LocalIsMobile.current
     val scope = rememberCoroutineScope()
     var deleteMode by remember { mutableStateOf(false) }
 
@@ -104,7 +108,10 @@ fun HistoryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .padding(
+                horizontal = if (isMobile) 14.dp else 24.dp,
+                vertical = if (isMobile) 10.dp else 16.dp
+            )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -147,10 +154,11 @@ fun HistoryScreen(
                 Text("暂无观看历史记录", color = Color(0x88FFFFFF), fontSize = 15.sp)
             }
         } else {
+            val spacing = if (isMobile) 10.dp else 14.dp
             LazyVerticalGrid(
-                columns = GridCells.Fixed(5),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                columns = GridCells.Fixed(if (isMobile) 3 else 5),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalArrangement = Arrangement.spacedBy(spacing),
                 contentPadding = PaddingValues(bottom = 20.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
@@ -189,6 +197,7 @@ fun CollectScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val isMobile = LocalIsMobile.current
     val scope = rememberCoroutineScope()
     var deleteMode by remember { mutableStateOf(false) }
 
@@ -198,7 +207,10 @@ fun CollectScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .padding(
+                horizontal = if (isMobile) 14.dp else 24.dp,
+                vertical = if (isMobile) 10.dp else 16.dp
+            )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -241,10 +253,11 @@ fun CollectScreen(
                 Text("暂无收藏的影视内容", color = Color(0x88FFFFFF), fontSize = 15.sp)
             }
         } else {
+            val spacing = if (isMobile) 10.dp else 14.dp
             LazyVerticalGrid(
-                columns = GridCells.Fixed(5),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                columns = GridCells.Fixed(if (isMobile) 3 else 5),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalArrangement = Arrangement.spacedBy(spacing),
                 contentPadding = PaddingValues(bottom = 20.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
@@ -282,113 +295,140 @@ fun PushScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val isMobile = LocalIsMobile.current
     val remoteUrl = remember { ControlManager.get().getAddress(false).orEmpty() }
     val castIp = remember { LocalIPAddress.getIP(context).orEmpty() }
     var directInputUrl by remember { mutableStateOf("") }
 
+    val directPlaySection: @Composable (Modifier) -> Unit = { boxMod ->
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = boxMod
+                .background(Color(0x66161924), RoundedCornerShape(14.dp))
+                .padding(if (isMobile) 16.dp else 24.dp)
+        ) {
+            Text(
+                text = "手动播放直链 / 磁力链接",
+                color = Color.White,
+                fontSize = if (isMobile) 16.sp else 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "支持粘贴 http(s)://、m3u8、mp4、mkv、rtmp://、rtsp://、magnet:?xt=...、thunder://、ed2k:// 等任意流媒体链接直接播放：",
+                color = Color(0xAAFFFFFF),
+                fontSize = if (isMobile) 12.sp else 13.sp
+            )
+            OutlinedTextField(
+                value = directInputUrl,
+                onValueChange = { directInputUrl = it },
+                label = { Text("输入或粘贴视频/磁力地址") },
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvActionButton(
+                    text = "读取剪贴板",
+                    icon = Icons.Default.ContentPaste,
+                    compact = isMobile,
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                        if (clipText.isNotEmpty()) {
+                            directInputUrl = clipText
+                        } else {
+                            Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                )
+                TvActionButton(
+                    text = "立即播放",
+                    icon = Icons.Default.PlayArrow,
+                    selected = true,
+                    compact = isMobile,
+                    onClick = {
+                        val url = directInputUrl.trim()
+                        if (url.isEmpty()) {
+                            Toast.makeText(context, "请先输入播放地址", Toast.LENGTH_SHORT).show()
+                        } else {
+                            NavSessionStore.prepareDirectPlay(url = url, title = "推送直链播放")
+                            onNavigateVodPlay()
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    val qrSection: @Composable (Modifier) -> Unit = { boxMod ->
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = boxMod
+                .background(Color(0x88161924), RoundedCornerShape(14.dp))
+                .padding(if (isMobile) 16.dp else 20.dp)
+        ) {
+            QrCodeImage(content = remoteUrl, modifier = Modifier.size(if (isMobile) 150.dp else 210.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "局域网扫码打开远程控制台",
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Web 远控台：$remoteUrl\n快捷投屏端口：http://$castIp:12345",
+                color = Color(0xBBFFFFFF),
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .padding(
+                horizontal = if (isMobile) 14.dp else 24.dp,
+                vertical = if (isMobile) 10.dp else 16.dp
+            )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             TvActionButton(text = "返回", icon = Icons.AutoMirrored.Filled.ArrowBack, compact = true, onClick = onBack)
-            Text("远程推送与直链播放", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("远程推送与直链播放", color = Color.White, fontSize = if (isMobile) 18.sp else 20.sp, fontWeight = FontWeight.Bold)
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(if (isMobile) 12.dp else 20.dp))
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxSize()
-        ) {
-            // 左侧二维码扫码远控说明
+        if (isMobile) {
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
-                    .width(320.dp)
-                    .fillMaxHeight()
-                    .background(Color(0x88161924), RoundedCornerShape(14.dp))
-                    .padding(20.dp)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
             ) {
-                QrCodeImage(content = remoteUrl, modifier = Modifier.size(210.dp))
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = "手机扫码打开远程控制台",
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Web 远控台：$remoteUrl\n快捷投屏端口：http://$castIp:12345",
-                    color = Color(0xBBFFFFFF),
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center
-                )
+                directPlaySection(Modifier.fillMaxWidth())
+                qrSection(Modifier.fillMaxWidth())
             }
-
-            // 右侧手动粘贴/输入直链（支持 HTTP / M3U8 / MP4 / RTSP / RTMP / Magnet 磁力链）
-            Column(
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(Color(0x66161924), RoundedCornerShape(14.dp))
-                    .padding(24.dp)
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxSize()
             ) {
-                Text(
-                    text = "手动播放直链 / 磁力链接",
-                    color = Color.White,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold
+                qrSection(
+                    Modifier
+                        .width(320.dp)
+                        .fillMaxHeight()
                 )
-                Text(
-                    text = "支持粘贴 http(s)://、m3u8、mp4、mkv、rtmp://、rtsp://、magnet:?xt=...、thunder://、ed2k:// 等任意流媒体链接直接播放：",
-                    color = Color(0xAAFFFFFF),
-                    fontSize = 13.sp
+                directPlaySection(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
                 )
-                OutlinedTextField(
-                    value = directInputUrl,
-                    onValueChange = { directInputUrl = it },
-                    label = { Text("输入或粘贴视频/磁力地址") },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvActionButton(
-                        text = "读取剪贴板",
-                        icon = Icons.Default.ContentPaste,
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                            if (clipText.isNotEmpty()) {
-                                directInputUrl = clipText
-                            } else {
-                                Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    )
-                    TvActionButton(
-                        text = "立即播放",
-                        icon = Icons.Default.PlayArrow,
-                        selected = true,
-                        onClick = {
-                            val url = directInputUrl.trim()
-                            if (url.isEmpty()) {
-                                Toast.makeText(context, "请先输入播放地址", Toast.LENGTH_SHORT).show()
-                            } else {
-                                NavSessionStore.prepareDirectPlay(url = url, title = "推送直链播放")
-                                onNavigateVodPlay()
-                            }
-                        }
-                    )
-                }
             }
         }
     }
@@ -402,6 +442,7 @@ fun AppsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val isMobile = LocalIsMobile.current
     var deleteMode by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
@@ -429,7 +470,10 @@ fun AppsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .padding(
+                horizontal = if (isMobile) 14.dp else 24.dp,
+                vertical = if (isMobile) 10.dp else 16.dp
+            )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -459,9 +503,9 @@ fun AppsScreen(
         Spacer(modifier = Modifier.height(14.dp))
 
         LazyVerticalGrid(
-            columns = GridCells.Fixed(6),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            columns = GridCells.Fixed(if (isMobile) 4 else 6),
+            horizontalArrangement = Arrangement.spacedBy(if (isMobile) 10.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isMobile) 10.dp else 14.dp),
             contentPadding = PaddingValues(bottom = 20.dp),
             modifier = Modifier.fillMaxSize()
         ) {

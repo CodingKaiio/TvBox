@@ -575,8 +575,10 @@ private fun ComposeDanmakuOverlay(
 ) {
     val danmakuContext = remember { DanmakuContext.create() }
     var danmakuViewRef by remember { mutableStateOf<DanmakuView?>(null) }
+    var loadedParser by remember { mutableStateOf<Parser?>(null) }
 
-    LaunchedEffect(reloadVersion, danmuUrl) {
+    LaunchedEffect(reloadVersion, danmuUrl, danmakuViewRef) {
+        val dv = danmakuViewRef ?: return@LaunchedEffect
         val maxLine = HawkUtils.getDanmuMaxLine()
         val maxLines = hashMapOf(
             BaseDanmaku.TYPE_FIX_TOP to maxLine,
@@ -592,13 +594,19 @@ private fun ComposeDanmakuOverlay(
             .setDanmakuStyle(IDisplayer.DANMAKU_STYLE_STROKEN, 3f)
             .setDanmakuMargin(8)
 
-        danmakuViewRef?.let { dv ->
-            dv.release()
-            dv.prepare(Parser(danmuUrl), danmakuContext)
+        val xmlContent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            Parser.fetchRawXml(danmuUrl)
         }
+        if (xmlContent.isBlank()) return@LaunchedEffect
+        val parser = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            Parser.fromXmlContent(xmlContent)
+        }
+        loadedParser = parser
+        dv.release()
+        dv.prepare(parser, danmakuContext)
     }
 
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(isPlaying, loadedParser) {
         val dv = danmakuViewRef ?: return@LaunchedEffect
         if (dv.isPrepared) {
             if (isPlaying) {
@@ -634,7 +642,6 @@ private fun ComposeDanmakuOverlay(
                     override fun drawingFinished() {}
                 })
                 danmakuViewRef = this
-                prepare(Parser(danmuUrl), danmakuContext)
             }
         },
         modifier = modifier

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
@@ -62,8 +63,10 @@ import com.quick.tvbox.server.ControlManager
 import com.quick.tvbox.ui.compose.components.QrCodeImage
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
+import com.quick.tvbox.ui.compose.components.TvFilterChip
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.dialogs.ComposeFileChooserDialog
+import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.ui.compose.theme.TvBoxPalettes
 import com.quick.tvbox.util.DefaultConfig
 import com.quick.tvbox.util.FileUtils
@@ -124,6 +127,7 @@ fun SettingScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val isMobile = LocalIsMobile.current
     val scope = rememberCoroutineScope()
 
     var selectedCat by remember { mutableStateOf(SettingCategory.SOURCE) }
@@ -200,287 +204,225 @@ fun SettingScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 16.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
+    val settingsListContent: @Composable (Modifier) -> Unit = { listMod ->
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 20.dp),
+            modifier = listMod
+                .background(Color(0x66161924), RoundedCornerShape(12.dp))
+                .padding(if (isMobile) 10.dp else 14.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TvActionButton(
-                    text = "返回",
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    compact = true,
-                    onClick = {
-                        AppEventBus.postRefresh(RefreshEvent.TYPE_REFRESH)
-                        onBack()
+            when (selectedCat) {
+                SettingCategory.SOURCE -> {
+                    item {
+                        SettingRowItem(
+                            title = "点播订阅配置地址 (API)",
+                            value = apiUrl.ifEmpty { "点击输入或手机扫码推送配置地址" },
+                            onClick = { activeModal = SettingModal.API_CONFIG }
+                        )
                     }
-                )
-                Text("系统设置", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            }
-            Text(
-                text = "远程配置地址：${ControlManager.get().getAddress(false).orEmpty()}",
-                color = Color(0xAAFFFFFF),
-                fontSize = 13.sp
-            )
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            // 左栏设置分类菜单
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .width(210.dp)
-                    .fillMaxHeight()
-                    .background(Color(0x88161924), RoundedCornerShape(12.dp))
-                    .padding(12.dp)
-            ) {
-                SettingCategory.entries.forEach { cat ->
-                    TvFocusableSurface(
-                        onClick = { selectedCat = cat },
-                        selected = selectedCat == cat,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = cat.label,
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = if (selectedCat == cat) FontWeight.Bold else FontWeight.Normal
+                    item {
+                        SettingRowItem(
+                            title = "配置地址历史记录",
+                            value = "查看与切换历史订阅接口",
+                            onClick = { activeModal = SettingModal.API_HISTORY }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "当前首页主数据源",
+                            value = homeSourceName,
+                            onClick = { activeModal = SettingModal.HOME_SOURCE_PICKER }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "默认 VIP 解析接口",
+                            value = defaultParseName,
+                            onClick = { activeModal = SettingModal.PARSE_PICKER }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "自定义直播源地址 (可选)",
+                            value = liveUrl.ifEmpty { "默认使用订阅内置直播源" },
+                            onClick = { activeModal = SettingModal.LIVE_CONFIG }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "自定义 EPG 节目单地址",
+                            value = epgUrl.ifEmpty { "默认 https://epg.112114.xyz/" },
+                            onClick = { activeModal = SettingModal.EPG_CONFIG }
                         )
                     }
                 }
-            }
 
-            // 右栏设置项列表
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 20.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(Color(0x66161924), RoundedCornerShape(12.dp))
-                    .padding(14.dp)
-            ) {
-                when (selectedCat) {
-                    SettingCategory.SOURCE -> {
-                        item {
-                            SettingRowItem(
-                                title = "点播订阅配置地址 (API)",
-                                value = apiUrl.ifEmpty { "点击输入或手机扫码推送配置地址" },
-                                onClick = { activeModal = SettingModal.API_CONFIG }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "配置地址历史记录",
-                                value = "查看与切换历史订阅接口",
-                                onClick = { activeModal = SettingModal.API_HISTORY }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "当前首页主数据源",
-                                value = homeSourceName,
-                                onClick = { activeModal = SettingModal.HOME_SOURCE_PICKER }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "默认 VIP 解析接口",
-                                value = defaultParseName,
-                                onClick = { activeModal = SettingModal.PARSE_PICKER }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "自定义直播源地址 (可选)",
-                                value = liveUrl.ifEmpty { "默认使用订阅内置直播源" },
-                                onClick = { activeModal = SettingModal.LIVE_CONFIG }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "自定义 EPG 节目单地址",
-                                value = epgUrl.ifEmpty { "默认 https://epg.112114.xyz/" },
-                                onClick = { activeModal = SettingModal.EPG_CONFIG }
-                            )
-                        }
+                SettingCategory.PLAYER -> {
+                    item {
+                        val label = PLAY_TYPE_OPTIONS.firstOrNull { it.first == playType }?.second ?: PLAY_TYPE_OPTIONS[0].second
+                        SettingRowItem(
+                            title = "默认播放方式",
+                            value = label,
+                            onClick = {
+                                val curIdx = PLAY_TYPE_OPTIONS.indexOfFirst { it.first == playType }.coerceAtLeast(0)
+                                val next = PLAY_TYPE_OPTIONS[(curIdx + 1) % PLAY_TYPE_OPTIONS.size]
+                                playType = next.first
+                                Hawk.put(HawkConfig.PLAY_TYPE, playType)
+                            }
+                        )
                     }
-
-                    SettingCategory.PLAYER -> {
-                        item {
-                            val label = PLAY_TYPE_OPTIONS.firstOrNull { it.first == playType }?.second ?: PLAY_TYPE_OPTIONS[0].second
-                            SettingRowItem(
-                                title = "默认播放方式",
-                                value = label,
-                                onClick = {
-                                    val curIdx = PLAY_TYPE_OPTIONS.indexOfFirst { it.first == playType }.coerceAtLeast(0)
-                                    val next = PLAY_TYPE_OPTIONS[(curIdx + 1) % PLAY_TYPE_OPTIONS.size]
-                                    playType = next.first
-                                    Hawk.put(HawkConfig.PLAY_TYPE, playType)
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "ExoPlayer 解码渲染引擎",
-                                value = "$exoRendererDesc (含 NextLib FFmpeg 多格式音轨软解)",
-                                onClick = {
-                                    HawkUtils.nextExoRenderer()
-                                    exoRendererDesc = HawkUtils.getExoRendererDesc()
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "扩展软解优先级模式",
-                                value = exoModeDesc,
-                                onClick = {
-                                    HawkUtils.nextExoRendererMode()
-                                    exoModeDesc = HawkUtils.getExoRendererModeDesc()
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "视频画面渲染视图",
-                                value = if (playRender == 0) "TextureView (兼容性与动画更好)" else "SurfaceView (低功耗与 HDR 更好)",
-                                onClick = {
-                                    playRender = if (playRender == 0) 1 else 0
-                                    Hawk.put(HawkConfig.PLAY_RENDER, playRender)
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "默认画面缩放比例",
-                                value = SCALE_LABELS.getOrElse(playScale) { "默认适应" },
-                                onClick = {
-                                    playScale = (playScale + 1) % SCALE_LABELS.size
-                                    Hawk.put(HawkConfig.PLAY_SCALE, playScale)
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "详情页小窗预览播放",
-                                value = if (showPreview) "开启 (无缝展开全屏零黑屏)" else "关闭 (点击选集进独立播放页)",
-                                onClick = {
-                                    showPreview = !showPreview
-                                    Hawk.put(HawkConfig.SHOW_PREVIEW, showPreview)
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "后台播放 / 画中画策略",
-                                value = BG_PLAY_LABELS.getOrElse(bgPlayType) { BG_PLAY_LABELS[0] },
-                                onClick = {
-                                    bgPlayType = (bgPlayType + 1) % BG_PLAY_LABELS.size
-                                    Hawk.put(HawkConfig.BACKGROUND_PLAY_TYPE, bgPlayType)
-                                }
-                            )
-                        }
-                        item {
-                            val steps = listOf(5, 10, 15, 30, 60)
-                            SettingRowItem(
-                                title = "遥控器左右快进/快退步长",
-                                value = "${playTimeStep} 秒",
-                                onClick = {
-                                    val idx = steps.indexOf(playTimeStep)
-                                    playTimeStep = steps[(idx + 1) % steps.size]
-                                    Hawk.put(HawkConfig.PLAY_TIME_STEP, playTimeStep)
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "M3U8 智能切片去插播广告",
-                                value = if (videoPurify) "开启" else "关闭",
-                                onClick = {
-                                    videoPurify = !videoPurify
-                                    Hawk.put(HawkConfig.VIDEO_PURIFY, videoPurify)
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "边播边存媒体磁盘缓存 (512MB)",
-                                value = if (videoCache) "开启" else "关闭",
-                                onClick = {
-                                    HawkUtils.nextIJKCache()
-                                    videoCache = HawkUtils.getIJKCache()
-                                }
-                            )
-                        }
+                    item {
+                        SettingRowItem(
+                            title = "ExoPlayer 解码渲染引擎",
+                            value = "$exoRendererDesc (含 NextLib FFmpeg 多格式音轨软解)",
+                            onClick = {
+                                HawkUtils.nextExoRenderer()
+                                exoRendererDesc = HawkUtils.getExoRendererDesc()
+                            }
+                        )
                     }
+                    item {
+                        SettingRowItem(
+                            title = "扩展软解优先级模式",
+                            value = exoModeDesc,
+                            onClick = {
+                                HawkUtils.nextExoRendererMode()
+                                exoModeDesc = HawkUtils.getExoRendererModeDesc()
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "视频画面渲染视图",
+                            value = if (playRender == 0) "TextureView (兼容性与动画更好)" else "SurfaceView (低功耗与 HDR 更好)",
+                            onClick = {
+                                playRender = if (playRender == 0) 1 else 0
+                                Hawk.put(HawkConfig.PLAY_RENDER, playRender)
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "默认画面缩放比例",
+                            value = SCALE_LABELS.getOrElse(playScale) { "默认适应" },
+                            onClick = {
+                                playScale = (playScale + 1) % SCALE_LABELS.size
+                                Hawk.put(HawkConfig.PLAY_SCALE, playScale)
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "详情页小窗预览播放",
+                            value = if (showPreview) "开启 (无缝展开全屏零黑屏)" else "关闭 (点击选集进独立播放页)",
+                            onClick = {
+                                showPreview = !showPreview
+                                Hawk.put(HawkConfig.SHOW_PREVIEW, showPreview)
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "后台播放 / 画中画策略",
+                            value = BG_PLAY_LABELS.getOrElse(bgPlayType) { BG_PLAY_LABELS[0] },
+                            onClick = {
+                                bgPlayType = (bgPlayType + 1) % BG_PLAY_LABELS.size
+                                Hawk.put(HawkConfig.BACKGROUND_PLAY_TYPE, bgPlayType)
+                            }
+                        )
+                    }
+                    item {
+                        val steps = listOf(5, 10, 15, 30, 60)
+                        SettingRowItem(
+                            title = "快进 / 快退步长",
+                            value = "${playTimeStep} 秒",
+                            onClick = {
+                                val idx = steps.indexOf(playTimeStep)
+                                playTimeStep = steps[(idx + 1) % steps.size]
+                                Hawk.put(HawkConfig.PLAY_TIME_STEP, playTimeStep)
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "M3U8 智能切片去插播广告",
+                            value = if (videoPurify) "开启" else "关闭",
+                            onClick = {
+                                videoPurify = !videoPurify
+                                Hawk.put(HawkConfig.VIDEO_PURIFY, videoPurify)
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "边播边存媒体磁盘缓存 (512MB)",
+                            value = if (videoCache) "开启" else "关闭",
+                            onClick = {
+                                HawkUtils.nextIJKCache()
+                                videoCache = HawkUtils.getIJKCache()
+                            }
+                        )
+                    }
+                }
 
-                    SettingCategory.PERSONAL -> {
-                        item {
-                            val themeName = TvBoxPalettes.getOrElse(themeIdx) { TvBoxPalettes[0] }.name
-                            SettingRowItem(
-                                title = "主题配色皮肤 (7 套实时切换)",
-                                value = themeName,
-                                onClick = { activeModal = SettingModal.THEME_PICKER }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "自定义全局壁纸",
-                                value = "选择本地图片或恢复默认壁纸",
-                                onClick = { activeModal = SettingModal.WALLPAPER_PICKER }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "首页推荐内容来源",
-                                value = HistoryHelper.getHomeRecName(homeRec),
-                                onClick = {
-                                    homeRec = (homeRec + 1) % 3
-                                    Hawk.put(HawkConfig.HOME_REC, homeRec)
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "首页推荐排版样式",
-                                value = if (homeRecGrid) "5 列海报网格" else "单行横向海报流",
-                                onClick = {
-                                    homeRecGrid = !homeRecGrid
-                                    Hawk.put(HawkConfig.HOME_REC_STYLE, homeRecGrid)
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "历史记录保留上限",
-                                value = "${HistoryHelper.getHisNum(homeNumIdx)} 条",
-                                onClick = {
-                                    homeNumIdx = (homeNumIdx + 1) % 5
-                                    Hawk.put(HawkConfig.HOME_NUM, homeNumIdx)
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "启动应用后直接进入电视直播",
-                                value = if (defaultEnterLive) "开启" else "关闭",
-                                onClick = {
-                                    defaultEnterLive = !defaultEnterLive
-                                    Hawk.put(HawkConfig.HOME_DEFAULT_SHOW, defaultEnterLive)
-                                }
-                            )
-                        }
+                SettingCategory.PERSONAL -> {
+                    item {
+                        val themeName = TvBoxPalettes.getOrElse(themeIdx) { TvBoxPalettes[0] }.name
+                        SettingRowItem(
+                            title = "主题配色皮肤 (7 套实时切换)",
+                            value = themeName,
+                            onClick = { activeModal = SettingModal.THEME_PICKER }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "自定义全局壁纸",
+                            value = "选择本地图片或恢复默认壁纸",
+                            onClick = { activeModal = SettingModal.WALLPAPER_PICKER }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "首页推荐内容来源",
+                            value = HistoryHelper.getHomeRecName(homeRec),
+                            onClick = {
+                                homeRec = (homeRec + 1) % 3
+                                Hawk.put(HawkConfig.HOME_REC, homeRec)
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "首页推荐排版样式",
+                            value = if (homeRecGrid) "${if (isMobile) 3 else 5} 列海报网格" else "单行横向海报流",
+                            onClick = {
+                                homeRecGrid = !homeRecGrid
+                                Hawk.put(HawkConfig.HOME_REC_STYLE, homeRecGrid)
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "历史记录保留上限",
+                            value = "${HistoryHelper.getHisNum(homeNumIdx)} 条",
+                            onClick = {
+                                homeNumIdx = (homeNumIdx + 1) % 5
+                                Hawk.put(HawkConfig.HOME_NUM, homeNumIdx)
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "启动应用后直接进入电视直播",
+                            value = if (defaultEnterLive) "开启" else "关闭",
+                            onClick = {
+                                defaultEnterLive = !defaultEnterLive
+                                Hawk.put(HawkConfig.HOME_DEFAULT_SHOW, defaultEnterLive)
+                            }
+                        )
+                    }
+                    if (!isMobile) {
                         item {
                             SettingRowItem(
                                 title = "首页顶栏显示当前站点名称",
@@ -503,115 +445,242 @@ fun SettingScreen(
                                 }
                             )
                         }
-                        item {
-                            SettingRowItem(
-                                title = "点击热播无 ID 卡片默认搜索模式",
-                                value = if (fastSearchMode) "快速聚搜分栏页" else "标准虚拟键盘搜索页",
-                                onClick = {
-                                    fastSearchMode = !fastSearchMode
-                                    Hawk.put(HawkConfig.FAST_SEARCH_MODE, fastSearchMode)
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "界面语言 (Language)",
-                                value = if (localeIdx == 0) "简体中文" else "English",
-                                onClick = {
-                                    localeIdx = if (localeIdx == 0) 1 else 0
-                                    Hawk.put(HawkConfig.HOME_LOCALE, localeIdx)
-                                    LocaleHelper.setLocale(context, if (localeIdx == 0) "zh" else "")
-                                    AppEventBus.post(AppEvent.LocaleChanged(localeIdx))
-                                    Toast.makeText(context, "语言已切换", Toast.LENGTH_SHORT).show()
-                                }
-                            )
-                        }
                     }
+                    item {
+                        SettingRowItem(
+                            title = "点击热播无 ID 卡片默认搜索模式",
+                            value = if (fastSearchMode) "快速聚搜分栏页" else "标准聚合搜索页",
+                            onClick = {
+                                fastSearchMode = !fastSearchMode
+                                Hawk.put(HawkConfig.FAST_SEARCH_MODE, fastSearchMode)
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "界面语言 (Language)",
+                            value = if (localeIdx == 0) "简体中文" else "English",
+                            onClick = {
+                                localeIdx = if (localeIdx == 0) 1 else 0
+                                Hawk.put(HawkConfig.HOME_LOCALE, localeIdx)
+                                LocaleHelper.setLocale(context, if (localeIdx == 0) "zh" else "")
+                                AppEventBus.post(AppEvent.LocaleChanged(localeIdx))
+                                Toast.makeText(context, "语言已切换", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                }
 
-                    SettingCategory.NETWORK -> {
-                        item {
-                            val curDoh = dohList.getOrNull(dohIdx)
-                            SettingRowItem(
-                                title = "安全 DNS (DoH 防劫持)",
-                                value = curDoh?.name ?: "关闭",
-                                onClick = {
-                                    if (dohList.isNotEmpty()) {
-                                        dohIdx = (dohIdx + 1) % dohList.size
-                                        Hawk.put(HawkConfig.DOH_URL, dohIdx)
-                                        OkGoHelper.init()
-                                        dohList.getOrNull(dohIdx)?.let { OkHttp.get().setDoh(it) }
+                SettingCategory.NETWORK -> {
+                    item {
+                        val curDoh = dohList.getOrNull(dohIdx)
+                        SettingRowItem(
+                            title = "安全 DNS (DoH 防劫持)",
+                            value = curDoh?.name ?: "关闭",
+                            onClick = {
+                                if (dohList.isNotEmpty()) {
+                                    dohIdx = (dohIdx + 1) % dohList.size
+                                    Hawk.put(HawkConfig.DOH_URL, dohIdx)
+                                    OkGoHelper.init()
+                                    dohList.getOrNull(dohIdx)?.let { OkHttp.get().setDoh(it) }
+                                }
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "网页视频嗅探内核",
+                            value = if (useSysWebView) "系统自带 WebView (推荐)" else "XWalkView 独立内核",
+                            onClick = {
+                                useSysWebView = !useSysWebView
+                                Hawk.put(HawkConfig.PARSE_WEBVIEW, useSysWebView)
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "SOCKS5 代理服务器 (播放失败回退)",
+                            value = proxyServer.ifEmpty { "未配置" },
+                            onClick = { activeModal = SettingModal.PROXY_CONFIG }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "嗅探调试悬浮窗 (Debug 模式)",
+                            value = if (debugOpen) "开启" else "关闭",
+                            onClick = {
+                                debugOpen = !debugOpen
+                                Hawk.put(HawkConfig.DEBUG_OPEN, debugOpen)
+                            }
+                        )
+                    }
+                }
+
+                SettingCategory.SYSTEM -> {
+                    item {
+                        SettingRowItem(
+                            title = "数据备份与恢复",
+                            value = "备份或还原订阅配置、观看历史、收藏夹至 /sdcard/tvbox_backup",
+                            onClick = { activeModal = SettingModal.BACKUP_RESTORE }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "清理图片与播放器临时缓存",
+                            value = "立即释放本地缓存空间（不影响已下载的离线剧集）",
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    FileUtils.cleanPlayerCache()
+                                    FileUtils.recursiveDelete(context.cacheDir)
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(context, "缓存已清理完毕", Toast.LENGTH_SHORT).show()
                                     }
                                 }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "网页视频嗅探内核",
-                                value = if (useSysWebView) "系统自带 WebView (推荐)" else "XWalkView 独立内核",
-                                onClick = {
-                                    useSysWebView = !useSysWebView
-                                    Hawk.put(HawkConfig.PARSE_WEBVIEW, useSysWebView)
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "SOCKS5 代理服务器 (播放失败回退)",
-                                value = proxyServer.ifEmpty { "未配置" },
-                                onClick = { activeModal = SettingModal.PROXY_CONFIG }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "嗅探调试悬浮窗 (Debug 模式)",
-                                value = if (debugOpen) "开启" else "关闭",
-                                onClick = {
-                                    debugOpen = !debugOpen
-                                    Hawk.put(HawkConfig.DEBUG_OPEN, debugOpen)
-                                }
-                            )
-                        }
+                            }
+                        )
                     }
+                    item {
+                        SettingRowItem(
+                            title = "恢复出厂设置 (重置应用)",
+                            value = "清除所有配置、数据库并重启应用",
+                            onClick = { activeModal = SettingModal.CONFIRM_RESET }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "关于 TVBox",
+                            value = "版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})",
+                            onClick = { activeModal = SettingModal.ABOUT }
+                        )
+                    }
+                }
+            }
+        }
+    }
 
-                    SettingCategory.SYSTEM -> {
-                        item {
-                            SettingRowItem(
-                                title = "数据备份与恢复",
-                                value = "备份或还原订阅配置、观看历史、收藏夹至 /sdcard/tvbox_backup",
-                                onClick = { activeModal = SettingModal.BACKUP_RESTORE }
-                            )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(
+                horizontal = if (isMobile) 14.dp else 24.dp,
+                vertical = if (isMobile) 10.dp else 16.dp
+            )
+    ) {
+        val remoteAddrText = remember { ControlManager.get().getAddress(false).orEmpty() }
+        if (isMobile) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                TvActionButton(
+                    text = "返回",
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    compact = true,
+                    onClick = {
+                        AppEventBus.postRefresh(RefreshEvent.TYPE_REFRESH)
+                        onBack()
+                    }
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("系统设置", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    if (remoteAddrText.isNotEmpty()) {
+                        Text(
+                            text = "局域网远控：$remoteAddrText",
+                            color = Color(0x99FFFFFF),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(SettingCategory.entries, key = { it.name }) { cat ->
+                    TvFilterChip(
+                        text = cat.label,
+                        selected = selectedCat == cat,
+                        onClick = { selectedCat = cat }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            settingsListContent(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvActionButton(
+                        text = "返回",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        compact = true,
+                        onClick = {
+                            AppEventBus.postRefresh(RefreshEvent.TYPE_REFRESH)
+                            onBack()
                         }
-                        item {
-                            SettingRowItem(
-                                title = "清理图片与播放器临时缓存",
-                                value = "立即释放本地缓存空间",
-                                onClick = {
-                                    scope.launch(Dispatchers.IO) {
-                                        FileUtils.cleanPlayerCache()
-                                        FileUtils.recursiveDelete(context.cacheDir)
-                                        withContext(Dispatchers.Main) {
-                                            Toast.makeText(context, "缓存已清理完毕", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "恢复出厂设置 (重置应用)",
-                                value = "清除所有配置、数据库并重启应用",
-                                onClick = { activeModal = SettingModal.CONFIRM_RESET }
-                            )
-                        }
-                        item {
-                            SettingRowItem(
-                                title = "关于 TVBox",
-                                value = "版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})",
-                                onClick = { activeModal = SettingModal.ABOUT }
+                    )
+                    Text("系统设置", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    text = "远程配置地址：$remoteAddrText",
+                    color = Color(0xAAFFFFFF),
+                    fontSize = 13.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                // 左栏设置分类菜单
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .width(210.dp)
+                        .fillMaxHeight()
+                        .background(Color(0x88161924), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                ) {
+                    SettingCategory.entries.forEach { cat ->
+                        TvFocusableSurface(
+                            onClick = { selectedCat = cat },
+                            selected = selectedCat == cat,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = cat.label,
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = if (selectedCat == cat) FontWeight.Bold else FontWeight.Normal
                             )
                         }
                     }
                 }
+
+                // 右栏设置项列表
+                settingsListContent(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
             }
         }
     }
@@ -737,7 +806,7 @@ fun SettingScreen(
                 onDismiss = { activeModal = SettingModal.NONE }
             ) {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
+                    columns = GridCells.Fixed(if (isMobile) 2 else 3),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.height(300.dp)
@@ -766,7 +835,7 @@ fun SettingScreen(
                 onDismiss = { activeModal = SettingModal.NONE }
             ) {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
+                    columns = GridCells.Fixed(if (isMobile) 2 else 3),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.height(260.dp)
@@ -794,7 +863,7 @@ fun SettingScreen(
                 onDismiss = { activeModal = SettingModal.NONE }
             ) {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
+                    columns = GridCells.Fixed(if (isMobile) 2 else 3),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.height(220.dp)
@@ -919,33 +988,58 @@ private fun SettingRowItem(
     value: String,
     onClick: () -> Unit
 ) {
+    val isMobile = LocalIsMobile.current
     TvFocusableSurface(
         onClick = onClick,
         focusScale = 1.015f,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
+        contentPadding = PaddingValues(
+            horizontal = if (isMobile) 14.dp else 16.dp,
+            vertical = if (isMobile) 12.dp else 13.dp
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = title,
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(0.45f)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = value,
-                color = Color(0xCCFFFFFF),
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(0.55f)
-            )
+        if (isMobile) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = value,
+                    color = Color(0xAAFFFFFF),
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(0.45f)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = value,
+                    color = Color(0xCCFFFFFF),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(0.55f)
+                )
+            }
         }
     }
 }
