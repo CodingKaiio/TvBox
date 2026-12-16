@@ -39,8 +39,10 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -60,6 +62,7 @@ import androidx.lifecycle.Observer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
@@ -501,13 +504,13 @@ fun DetailScreen(
         return
     }
 
-    // 详情态布局（手机竖屏采用上播放器下选集纵向布局，电视端保持左右分栏横屏布局）
+    // 详情态布局（手机竖屏采用腾讯视频式上播放器下选集布局，电视端采用云视听极光式左小窗右信息+自适应8列选集墙）
     Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(
-                horizontal = if (isMobile) 0.dp else 24.dp,
-                vertical = if (isMobile) 0.dp else 16.dp
+                horizontal = if (isMobile) 0.dp else 28.dp,
+                vertical = if (isMobile) 0.dp else 18.dp
             )
     ) {
         val loadingSiteName = remember(activeSourceKey) {
@@ -630,9 +633,20 @@ fun DetailScreen(
                 (startIdx until endIdx).toList()
             } else emptyList()
             val orderedIndices = if (reverseOrder) baseSlice.reversed() else baseSlice
+            val isLongEpisodeLabel = remember(episodes) {
+                episodes.take(12).any { (it.name?.trim()?.length ?: 0) > 7 }
+            }
+            val metaTags = remember(info) {
+                buildList {
+                    if (info.year > 0) add(info.year.toString())
+                    if (!info.area.isNullOrBlank()) add(info.area.trim())
+                    if (!info.type.isNullOrBlank()) add(info.type.trim())
+                    if (!info.lang.isNullOrBlank()) add(info.lang.trim())
+                }
+            }
 
             if (isMobile) {
-                // ====== 手机竖屏版上下纵向布局 ======
+                // ====== 手机竖屏版（参考腾讯视频 App 播放详情页） ======
                 Column(modifier = Modifier.fillMaxSize()) {
                     if (showPreview) {
                         Box(
@@ -745,25 +759,46 @@ fun DetailScreen(
                                         text = sourceName,
                                         color = MaterialTheme.colorScheme.primary,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .background(Color(0x22FFFFFF), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
                                     )
                                 }
                             }
                         }
 
-                        val metaLine = buildList {
-                            if (!info.type.isNullOrBlank()) add(info.type)
-                            if (info.year > 0) add(info.year.toString())
-                            if (!info.area.isNullOrBlank()) add(info.area)
-                            if (!info.note.isNullOrBlank()) add(info.note)
-                        }.joinToString(" · ")
-                        if (metaLine.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(metaLine, color = Color(0xBBFFFFFF), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!info.note.isNullOrBlank() || metaTags.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (!info.note.isNullOrBlank()) {
+                                    item {
+                                        Text(
+                                            text = info.note.trim(),
+                                            color = Color(0xFFFFCA28),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .background(Color(0x26FFCA28), RoundedCornerShape(5.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                items(metaTags) { tag ->
+                                    Text(
+                                        text = tag,
+                                        color = Color(0xCCFFFFFF),
+                                        fontSize = 11.sp,
+                                        modifier = Modifier
+                                            .background(Color(0x1FFFFFFF), RoundedCornerShape(5.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
 
                         if (!info.des.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(5.dp))
                             TvFocusableSurface(
                                 onClick = { showDescDialog = true },
                                 defaultBg = Color.Transparent,
@@ -773,7 +808,7 @@ fun DetailScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "简介：${info.des.trim()} (点击展开)",
+                                    text = "简介：${info.des.trim()}  详情 ▸",
                                     color = Color(0x99FFFFFF),
                                     fontSize = 12.sp,
                                     maxLines = 2,
@@ -782,29 +817,20 @@ fun DetailScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                        // 手机快捷操作栏
+                        // 手机快捷操作栏（高频优先）
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             item {
                                 TvActionButton(
                                     text = if (showPreview) "全屏播放" else "立即播放",
                                     icon = if (showPreview) Icons.Default.Fullscreen else Icons.Default.PlayArrow,
-                                    selected = true,
+                                    isPrimaryHero = true,
                                     compact = true,
                                     onClick = {
                                         if (showPreview) isFullscreen = true
                                         else startEpisodePreviewOrPlay(info, selectedFlag, selectedEpisodeIndex)
                                     }
-                                )
-                            }
-                            item {
-                                TvActionButton(
-                                    text = downloadBtnLabel,
-                                    icon = Icons.Default.Download,
-                                    selected = vodDownloadTasks.isNotEmpty(),
-                                    compact = true,
-                                    onClick = { showDownloadDialog = true }
                                 )
                             }
                             item {
@@ -823,22 +849,19 @@ fun DetailScreen(
                             }
                             item {
                                 TvActionButton(
-                                    text = "换源",
-                                    icon = Icons.Default.SwapHoriz,
+                                    text = downloadBtnLabel,
+                                    icon = Icons.Default.Download,
+                                    selected = vodDownloadTasks.isNotEmpty(),
                                     compact = true,
-                                    onClick = { showQuickSwitchDialog = true }
+                                    onClick = { showDownloadDialog = true }
                                 )
                             }
                             item {
                                 TvActionButton(
-                                    text = if (reverseOrder) "倒序" else "正序",
-                                    icon = Icons.AutoMirrored.Filled.Sort,
+                                    text = "换源",
+                                    icon = Icons.Default.SwapHoriz,
                                     compact = true,
-                                    onClick = {
-                                        reverseOrder = !reverseOrder
-                                        info.reverseSort = reverseOrder
-                                        persistVodRecord(info)
-                                    }
+                                    onClick = { showQuickSwitchDialog = true }
                                 )
                             }
                             item {
@@ -851,7 +874,33 @@ fun DetailScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("选集", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("共 ${episodes.size} 集", color = Color(0x88FFFFFF), fontSize = 12.sp)
+                            }
+                            TvActionButton(
+                                text = if (reverseOrder) "倒序" else "正序",
+                                icon = Icons.AutoMirrored.Filled.Sort,
+                                compact = true,
+                                onClick = {
+                                    reverseOrder = !reverseOrder
+                                    info.reverseSort = reverseOrder
+                                    persistVodRecord(info)
+                                }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
 
                         if (flags.isNotEmpty()) {
                             LazyRow(
@@ -890,8 +939,9 @@ fun DetailScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                         }
 
+                        val mobileEpCols = if (isLongEpisodeLabel) 2 else 4
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
+                            columns = GridCells.Fixed(mobileEpCols),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(bottom = 16.dp),
@@ -902,10 +952,10 @@ fun DetailScreen(
                             itemsIndexed(orderedIndices, key = { _, gIdx -> "${selectedFlag}_$gIdx" }) { _, globalIdx ->
                                 val ep = episodes[globalIdx]
                                 val isPlayingEp = selectedFlag == info.playFlag && globalIdx == selectedEpisodeIndex
-                                TvActionButton(
-                                    text = ep.name ?: "第${globalIdx + 1}集",
-                                    selected = isPlayingEp,
-                                    compact = true,
+                                AuroraEpisodeCell(
+                                    label = ep.name ?: "第${globalIdx + 1}集",
+                                    isPlaying = isPlayingEp,
+                                    isCompactCenter = !isLongEpisodeLabel,
                                     onClick = {
                                         if (showPreview && isPlayingEp) {
                                             isFullscreen = true
@@ -919,21 +969,21 @@ fun DetailScreen(
                     }
                 }
             } else {
-                // ====== 电视端左右分栏横屏布局 ======
+                // ====== 电视横屏版（参考云视听极光 Aurora TV 详情页布局） ======
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // 上半区：小窗预览（或海报） + 影视元数据与操作栏
+                    // 上半区：左侧 16:9 实时预览小窗（或高清海报） + 右侧结构化影视档案与主次操作栏
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(235.dp)
+                            .height(246.dp)
                     ) {
                         if (showPreview) {
-                            // 内嵌小窗播放器（点击立即无黑屏展开全屏）
                             TvFocusableSurface(
                                 onClick = { isFullscreen = true },
-                                focusScale = 1.02f,
-                                shape = RoundedCornerShape(12.dp),
+                                focusScale = 1.025f,
+                                focusBorderWidth = 2.5.dp,
+                                shape = RoundedCornerShape(14.dp),
                                 defaultBg = Color.Black,
                                 focusedBg = Color.Black,
                                 modifier = Modifier
@@ -951,15 +1001,45 @@ fun DetailScreen(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .padding(8.dp)
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
                                             .background(
-                                                if (isFocused) MaterialTheme.colorScheme.primary else Color(0xAA000000),
-                                                RoundedCornerShape(6.dp)
+                                                Brush.verticalGradient(
+                                                    listOf(Color.Transparent, Color(0xD9000000))
+                                                )
                                             )
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
                                     ) {
-                                        Text("点击全屏", color = Color.White, fontSize = 11.sp)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "正在预览 · ${episodes.getOrNull(selectedEpisodeIndex)?.name ?: ""}",
+                                                color = Color(0xDDFFFFFF),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .background(
+                                                        if (isFocused) MaterialTheme.colorScheme.primary else Color(0x40FFFFFF),
+                                                        RoundedCornerShape(12.dp)
+                                                    )
+                                                    .padding(horizontal = 10.dp, vertical = 3.dp)
+                                            ) {
+                                                Text(
+                                                    text = "按【确定】全屏",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -973,20 +1053,20 @@ fun DetailScreen(
                                 error = posterPlaceholder,
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .aspectRatio(0.72f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(12.dp))
+                                    .aspectRatio(0.715f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(14.dp))
                             )
                         }
 
-                        // 右侧元数据与功能按钮
+                        // 右侧：片名与站源 -> 极光标签胶囊 -> 演职员与可点击简介框 -> 主次分明按钮组
                         Column(
                             verticalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -995,57 +1075,110 @@ fun DetailScreen(
                                     Text(
                                         text = info.name ?: "",
                                         color = Color.White,
-                                        fontSize = 22.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 25.sp,
+                                        fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
                                     if (sourceName.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.width(12.dp))
                                         Text(
-                                            text = "站源：$sourceName",
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                            text = "站源 · $sourceName",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .background(
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
+                                                    RoundedCornerShape(14.dp)
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                                    RoundedCornerShape(14.dp)
+                                                )
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                     }
                                 }
 
-                                val metaLine = buildList {
-                                    if (!info.type.isNullOrBlank()) add(info.type)
-                                    if (info.year > 0) add(info.year.toString())
-                                    if (!info.area.isNullOrBlank()) add(info.area)
-                                    if (!info.lang.isNullOrBlank()) add(info.lang)
-                                    if (!info.note.isNullOrBlank()) add(info.note)
-                                }.joinToString("  ·  ")
-                                if (metaLine.isNotEmpty()) {
-                                    Text(metaLine, color = Color(0xCCFFFFFF), fontSize = 13.sp, maxLines = 1)
+                                if (!info.note.isNullOrBlank() || metaTags.isNotEmpty()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (!info.note.isNullOrBlank()) {
+                                            Text(
+                                                text = info.note.trim(),
+                                                color = Color(0xFFFFCA28),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                modifier = Modifier
+                                                    .background(Color(0x26FFCA28), RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                        metaTags.forEach { tag ->
+                                            Text(
+                                                text = tag,
+                                                color = Color(0xDDFFFFFF),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                modifier = Modifier
+                                                    .background(Color(0x1FFFFFFF), RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
                                 }
-                                if (!info.director.isNullOrBlank()) {
-                                    Text("导演：${info.director}", color = Color(0xBBFFFFFF), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (!info.actor.isNullOrBlank()) {
-                                    Text("演员：${info.actor}", color = Color(0xBBFFFFFF), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (!info.des.isNullOrBlank()) {
+
+                                val creditsText = buildList {
+                                    if (!info.director.isNullOrBlank()) add("导演：${info.director.trim()}")
+                                    if (!info.actor.isNullOrBlank()) add("主演：${info.actor.trim()}")
+                                }.joinToString("    ")
+                                if (creditsText.isNotEmpty()) {
                                     Text(
-                                        text = "简介：${info.des.trim()}",
-                                        color = Color(0x99FFFFFF),
+                                        text = creditsText,
+                                        color = Color(0xBFFFFFFF),
                                         fontSize = 13.sp,
-                                        maxLines = 3,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                val cleanDes = info.des?.trim().orEmpty().ifEmpty { "暂无剧情简介" }
+                                TvFocusableSurface(
+                                    onClick = { showDescDialog = true },
+                                    focusScale = 1.015f,
+                                    shape = RoundedCornerShape(8.dp),
+                                    defaultBg = Color(0x14FFFFFF),
+                                    focusedBg = Color(0x2EFFFFFF),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { isFocused ->
+                                    Text(
+                                        text = "简介：$cleanDes  [全文详情 ▸]",
+                                        color = if (isFocused) Color.White else Color(0x9EFFFFFF),
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 18.sp,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
 
-                            // 操作按钮行
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // 极光 TV 主次分明操作按钮栏
+                            LazyRow(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 item {
                                     TvActionButton(
                                         text = if (showPreview) "全屏播放" else "立即播放",
                                         icon = if (showPreview) Icons.Default.Fullscreen else Icons.Default.PlayArrow,
-                                        selected = true,
-                                        compact = true,
+                                        isPrimaryHero = true,
                                         onClick = {
                                             if (showPreview) {
                                                 isFullscreen = true
@@ -1057,19 +1190,9 @@ fun DetailScreen(
                                 }
                                 item {
                                     TvActionButton(
-                                        text = downloadBtnLabel,
-                                        icon = Icons.Default.Download,
-                                        selected = vodDownloadTasks.isNotEmpty(),
-                                        compact = true,
-                                        onClick = { showDownloadDialog = true }
-                                    )
-                                }
-                                item {
-                                    TvActionButton(
-                                        text = if (isCollected) "已收藏" else "收藏",
+                                        text = if (isCollected) "已收藏" else "收藏追剧",
                                         icon = if (isCollected) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                         selected = isCollected,
-                                        compact = true,
                                         onClick = {
                                             scope.launch(Dispatchers.IO) {
                                                 if (isCollected) {
@@ -1085,43 +1208,29 @@ fun DetailScreen(
                                     TvActionButton(
                                         text = "快速换源",
                                         icon = Icons.Default.SwapHoriz,
-                                        compact = true,
                                         onClick = { showQuickSwitchDialog = true }
                                     )
                                 }
                                 item {
                                     TvActionButton(
-                                        text = if (reverseOrder) "倒序" else "正序",
-                                        icon = Icons.AutoMirrored.Filled.Sort,
-                                        compact = true,
-                                        onClick = {
-                                            reverseOrder = !reverseOrder
-                                            info.reverseSort = reverseOrder
-                                            persistVodRecord(info)
-                                        }
-                                    )
-                                }
-                                item {
-                                    TvActionButton(
-                                        text = "详情简介",
-                                        icon = Icons.Default.Info,
-                                        compact = true,
-                                        onClick = { showDescDialog = true }
-                                    )
-                                }
-                                item {
-                                    TvActionButton(
-                                        text = "推送设备",
-                                        icon = Icons.Default.Cast,
-                                        compact = true,
-                                        onClick = { showPushDialog = true }
-                                    )
-                                }
-                                item {
-                                    TvActionButton(
                                         text = "全网快搜",
-                                        compact = true,
+                                        icon = Icons.Default.Search,
                                         onClick = { onNavigateFastSearch(info.name.orEmpty()) }
+                                    )
+                                }
+                                item {
+                                    TvActionButton(
+                                        text = downloadBtnLabel,
+                                        icon = Icons.Default.Download,
+                                        selected = vodDownloadTasks.isNotEmpty(),
+                                        onClick = { showDownloadDialog = true }
+                                    )
+                                }
+                                item {
+                                    TvActionButton(
+                                        text = "局域网投屏",
+                                        icon = Icons.Default.Cast,
+                                        onClick = { showPushDialog = true }
                                     )
                                 }
                             }
@@ -1130,25 +1239,68 @@ fun DetailScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // 中间：播放线路切换栏
-                    if (flags.isNotEmpty()) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                    // 下半区顶栏：选集标题 + 播放源线路标签同排呈现 + 右侧正倒序切换
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            items(flags, key = { it }) { flag ->
-                                TvFilterChip(
-                                    text = flag,
-                                    selected = flag == selectedFlag,
-                                    onClick = {
-                                        selectedFlag = flag
-                                        selectedGroupIndex = 0
+                            Box(
+                                modifier = Modifier
+                                    .width(4.dp)
+                                    .height(17.dp)
+                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                            )
+                            Text(
+                                text = "选集",
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "共 ${episodes.size} 集",
+                                color = Color(0x8CFFFFFF),
+                                fontSize = 12.sp
+                            )
+                            if (flags.isNotEmpty()) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    items(flags, key = { it }) { flag ->
+                                        TvFilterChip(
+                                            text = flag,
+                                            selected = flag == selectedFlag,
+                                            onClick = {
+                                                selectedFlag = flag
+                                                selectedGroupIndex = 0
+                                            }
+                                        )
                                     }
-                                )
+                                }
                             }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Spacer(modifier = Modifier.width(12.dp))
+                        TvActionButton(
+                            text = if (reverseOrder) "倒序排列" else "正序排列",
+                            icon = Icons.AutoMirrored.Filled.Sort,
+                            compact = true,
+                            onClick = {
+                                reverseOrder = !reverseOrder
+                                info.reverseSort = reverseOrder
+                                persistVodRecord(info)
+                            }
+                        )
                     }
+
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     // 选集区间分组（1-20, 21-40...）
                     if (groupCount > 1) {
@@ -1169,11 +1321,13 @@ fun DetailScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                     }
 
+                    // 自适应列数选集网格：短编号剧集 8 列方格，长标题综艺/特辑自动切换为 4 列宽卡片
+                    val tvEpCols = if (isLongEpisodeLabel) 4 else 8
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(6),
+                        columns = GridCells.Fixed(tvEpCols),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 16.dp),
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -1181,10 +1335,10 @@ fun DetailScreen(
                         itemsIndexed(orderedIndices, key = { _, gIdx -> "${selectedFlag}_$gIdx" }) { _, globalIdx ->
                             val ep = episodes[globalIdx]
                             val isPlayingEp = selectedFlag == info.playFlag && globalIdx == selectedEpisodeIndex
-                            TvActionButton(
-                                text = ep.name ?: "第${globalIdx + 1}集",
-                                selected = isPlayingEp,
-                                compact = true,
+                            AuroraEpisodeCell(
+                                label = ep.name ?: "第${globalIdx + 1}集",
+                                isPlaying = isPlayingEp,
+                                isCompactCenter = !isLongEpisodeLabel,
                                 onClick = {
                                     if (showPreview && isPlayingEp) {
                                         isFullscreen = true
@@ -1426,6 +1580,59 @@ private fun QuickSourceSwitchDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 云视听极光 / 腾讯视频风格自适应选集方格（当前播放集带 ▶ 指示标与主题高亮边框）
+ */
+@Composable
+private fun AuroraEpisodeCell(
+    label: String,
+    isPlaying: Boolean,
+    isCompactCenter: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = com.quick.tvbox.ui.compose.theme.LocalTvBoxPalette.current
+    TvFocusableSurface(
+        onClick = onClick,
+        selected = isPlaying,
+        focusScale = 1.05f,
+        shape = RoundedCornerShape(10.dp),
+        defaultBg = Color(0xCC1C2030),
+        selectedBg = palette.primary.copy(alpha = 0.28f),
+        focusedBg = palette.primary,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) { isFocused ->
+        val fg = when {
+            isFocused -> palette.onPrimary
+            isPlaying -> Color.White
+            else -> Color(0xE0FFFFFF)
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (isCompactCenter) Arrangement.Center else Arrangement.Start,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (isPlaying) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = if (isFocused) palette.onPrimary else palette.primary,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+            }
+            Text(
+                text = label,
+                color = fg,
+                fontSize = 13.5.sp,
+                fontWeight = if (isPlaying || isFocused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

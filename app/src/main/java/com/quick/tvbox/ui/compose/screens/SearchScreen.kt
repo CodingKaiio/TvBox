@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Clear
@@ -90,18 +91,18 @@ import com.quick.tvbox.util.SearchHelper
 import com.quick.tvbox.viewmodel.SourceViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 private val KEYBOARD_KEYS = listOf(
-    "清空", "退格", "A", "B", "C", "D",
-    "E", "F", "G", "H", "I", "J",
-    "K", "L", "M", "N", "O", "P",
-    "Q", "R", "S", "T", "U", "V",
-    "W", "X", "Y", "Z", "1", "2",
-    "3", "4", "5", "6", "7", "8",
-    "9", "0"
+    "A", "B", "C", "D", "E", "F",
+    "G", "H", "I", "J", "K", "L",
+    "M", "N", "O", "P", "Q", "R",
+    "S", "T", "U", "V", "W", "X",
+    "Y", "Z", "1", "2", "3", "4",
+    "5", "6", "7", "8", "9", "0"
 )
 
 /**
@@ -526,46 +527,66 @@ fun SearchScreen(
             }
         }
     } else {
-        // ====== 电视横屏版：左遥控器虚拟键盘 + 右流式结果分栏布局 ======
+        // ====== 电视横屏版（参考云视听极光 TV 搜索页：左标准 6×6 首字母键盘 + 即输即搜 + 右海报流） ======
+        var tvKeyboardAutoSearchTick by remember { mutableIntStateOf(0) }
+        LaunchedEffect(tvKeyboardAutoSearchTick) {
+            if (tvKeyboardAutoSearchTick > 0) {
+                val trimmed = query.trim()
+                if (trimmed.isNotEmpty()) {
+                    delay(650L)
+                    if (trimmed != activeSearchedWord) {
+                        triggerSearch(trimmed)
+                    }
+                }
+            }
+        }
+
         Row(
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 22.dp, vertical = 16.dp)
+                .padding(horizontal = 28.dp, vertical = 18.dp)
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
-                    .width(310.dp)
+                    .width(326.dp)
                     .fillMaxHeight()
-                    .background(Color(0x88161924), RoundedCornerShape(14.dp))
-                    .padding(14.dp)
+                    .background(Color(0xA6161926), RoundedCornerShape(16.dp))
+                    .padding(16.dp)
             ) {
+                // 顶栏：返回 + 标题 + 扫码输入
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TvActionButton(
+                            text = "返回",
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            compact = true,
+                            onClick = onBack
+                        )
+                        Text(
+                            text = "全网搜索",
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                     TvActionButton(
-                        text = "返回",
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        compact = true,
-                        onClick = onBack
-                    )
-                    TvActionButton(
-                        text = "扫码输入",
+                        text = "手机扫码",
                         icon = Icons.Default.QrCode2,
                         compact = true,
                         onClick = { showQrDialog = true }
                     )
-                    TvActionButton(
-                        text = "搜索源",
-                        icon = Icons.Default.Tune,
-                        compact = true,
-                        onClick = { showSourcesDialog = true }
-                    )
                 }
 
+                // 输入框与立即搜索按钮
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -575,18 +596,63 @@ fun SearchScreen(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        placeholder = { Text("输入片名或拼音首字母") },
+                        placeholder = { Text("拼音首字母 / 片名", fontSize = 13.sp) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { triggerSearch(query) }),
                         modifier = Modifier.weight(1f)
                     )
                     TvActionButton(
-                        text = "搜",
+                        text = "搜索",
                         icon = Icons.Default.Search,
-                        selected = true,
+                        isPrimaryHero = true,
                         compact = true,
                         onClick = { triggerSearch(query) }
                     )
                 }
 
+                // 独立快捷控制键行（不占用下方 A-Z 标准 6×6 字母位置，完全符合遥控器肌肉记忆）
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TvActionButton(
+                        text = "退格",
+                        icon = Icons.AutoMirrored.Filled.Backspace,
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (query.isNotEmpty()) {
+                                query = query.dropLast(1)
+                                if (query.isEmpty()) {
+                                    activeSearchedWord = ""
+                                    searchResults.clear()
+                                } else {
+                                    tvKeyboardAutoSearchTick++
+                                }
+                            }
+                        }
+                    )
+                    TvActionButton(
+                        text = "清空",
+                        icon = Icons.Default.Clear,
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            query = ""
+                            activeSearchedWord = ""
+                            searchResults.clear()
+                        }
+                    )
+                    TvActionButton(
+                        text = "搜源",
+                        icon = Icons.Default.Tune,
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = { showSourcesDialog = true }
+                    )
+                }
+
+                // 标准 6×6 A-Z + 0-9 大字首字母键盘（左上角第1格固定为 A）
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(6),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -598,30 +664,20 @@ fun SearchScreen(
                     itemsIndexed(KEYBOARD_KEYS, key = { _, k -> k }) { _, keyLabel ->
                         TvFocusableSurface(
                             onClick = {
-                                when (keyLabel) {
-                                    "清空" -> {
-                                        query = ""
-                                        activeSearchedWord = ""
-                                        searchResults.clear()
-                                    }
-                                    "退格" -> {
-                                        if (query.isNotEmpty()) {
-                                            query = query.dropLast(1)
-                                        }
-                                    }
-                                    else -> {
-                                        query += keyLabel
-                                    }
-                                }
+                                query += keyLabel
+                                tvKeyboardAutoSearchTick++
                             },
-                            contentPadding = PaddingValues(vertical = 8.dp),
+                            focusScale = 1.08f,
+                            shape = RoundedCornerShape(8.dp),
+                            defaultBg = Color(0x22FFFFFF),
+                            contentPadding = PaddingValues(vertical = 9.dp),
                             modifier = Modifier.fillMaxWidth()
-                        ) {
+                        ) { isFocused ->
                             Text(
                                 text = keyLabel,
                                 color = Color.White,
-                                fontSize = if (keyLabel.length > 1) 11.sp else 13.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp,
+                                fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 modifier = Modifier.align(Alignment.Center)
                             )
                         }
@@ -643,11 +699,17 @@ fun SearchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(18.dp)
+                                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                        )
                         Text(
-                            text = if (activeSearchedWord.isEmpty()) "搜索历史与热门影视"
-                            else "「$activeSearchedWord」搜索结果 (${searchResults.size})",
+                            text = if (activeSearchedWord.isEmpty()) "大家都在搜 · 热门影视"
+                            else "「$activeSearchedWord」共找到 ${searchResults.size} 部影视",
                             color = Color.White,
-                            fontSize = 17.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
                         if (pendingSiteCount > 0) {
@@ -656,20 +718,20 @@ fun SearchScreen(
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Text("剩余 $pendingSiteCount 站...", color = Color(0xAAFFFFFF), fontSize = 12.sp)
+                            Text("正在检索其余 $pendingSiteCount 站...", color = Color(0xAAFFFFFF), fontSize = 12.sp)
                         }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (activeSearchedWord.isNotEmpty()) {
                             TvActionButton(
-                                text = "快搜分栏",
+                                text = "按站点分栏",
                                 compact = true,
                                 onClick = { onNavigateFastSearch(activeSearchedWord) }
                             )
                         }
                         TvActionButton(
-                            text = if (isPosterView) "海报" else "列表",
+                            text = if (isPosterView) "海报墙" else "文字列表",
                             icon = if (isPosterView) Icons.Default.GridView else Icons.Default.ViewList,
                             compact = true,
                             onClick = {
@@ -680,7 +742,7 @@ fun SearchScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Box(modifier = Modifier.weight(1f)) {
                     SearchResultsBody(posterColumns = 4)

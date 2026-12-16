@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.OpenInNew
@@ -87,6 +89,7 @@ import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
 import com.quick.tvbox.ui.compose.components.TvFilterChip
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.dialogs.ComposeFileChooserDialog
+import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.HawkUtils
 import com.quick.tvbox.util.SubtitleHelper
@@ -131,6 +134,7 @@ fun FullscreenVodPlayerContainer(
     onExitFullscreen: () -> Unit
 ) {
     val context = LocalContext.current
+    val isMobile = LocalIsMobile.current
     val uiState by engine.uiState.collectAsState()
 
     var osdVisible by remember { mutableStateOf(true) }
@@ -271,7 +275,7 @@ fun FullscreenVodPlayerContainer(
             }
         )
 
-        // 顶部与底部 OSD 控制栏
+        // 顶部与底部 OSD 控制栏（参考云视听极光 / 腾讯视频全屏播控层：左主控选集、右视听偏好、清晰的遥控器按键提示）
         AnimatedVisibility(
             visible = osdVisible,
             enter = fadeIn(),
@@ -288,20 +292,33 @@ fun FullscreenVodPlayerContainer(
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color(0xDD000000), Color.Transparent)
+                                listOf(Color(0xE0000000), Color.Transparent)
                             )
                         )
                         .padding(horizontal = 24.dp, vertical = 16.dp)
                 ) {
-                    Text(
-                        text = uiState.title.ifBlank { vodInfo?.name ?: "正在播放" },
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.weight(1f)
-                    )
+                    ) {
+                        if (isMobile || isEmbeddedInDetail) {
+                            TvActionButton(
+                                text = if (isEmbeddedInDetail && !isMobile) "小窗" else "返回",
+                                icon = if (isEmbeddedInDetail && !isMobile) Icons.Default.FullscreenExit else Icons.AutoMirrored.Filled.ArrowBack,
+                                compact = true,
+                                onClick = onExitFullscreen
+                            )
+                        }
+                        Text(
+                            text = uiState.title.ifBlank { vodInfo?.name ?: "正在播放" },
+                            color = Color.White,
+                            fontSize = if (isMobile) 17.sp else 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(modifier = Modifier.width(16.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -340,43 +357,36 @@ fun FullscreenVodPlayerContainer(
                                 }
                             )
                         }
-                        if (uiState.currentUrl.isNotEmpty()) {
-                            TvActionButton(
-                                text = "外部播放",
-                                icon = Icons.Default.OpenInNew,
-                                compact = true,
-                                onClick = { activeDialog = VodSubDialog.EXTERNAL_PLAYERS }
-                            )
-                        }
-                        if (isEmbeddedInDetail) {
-                            TvActionButton(
-                                text = "小窗",
-                                icon = Icons.Default.FullscreenExit,
-                                compact = true,
-                                onClick = onExitFullscreen
-                            )
-                        }
                         Text(
                             text = clockText,
-                            color = Color(0xDDFFFFFF),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium
+                            color = Color(0xEBFFFFFF),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
 
-                // 底部进度条与全功能按钮栏
+                // 底部进度条与分组播控按钮栏
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Transparent, Color(0xE6000000))
+                                listOf(Color.Transparent, Color(0xEB000000))
                             )
                         )
                         .padding(horizontal = 24.dp, vertical = 14.dp)
                 ) {
+                    if (!isMobile) {
+                        Text(
+                            text = "按【左右键】快进快退  ·  按【确定键】播放/暂停  ·  按【菜单键】快速选集换源",
+                            color = Color(0x99FFFFFF),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
@@ -386,7 +396,8 @@ fun FullscreenVodPlayerContainer(
                                 if (isDraggingSlider) (sliderFraction * durationMs).toLong() else currentPosMs
                             ),
                             color = Color.White,
-                            fontSize = 13.sp
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Slider(
@@ -413,12 +424,13 @@ fun FullscreenVodPlayerContainer(
                         Text(
                             text = formatDurationMs(durationMs),
                             color = Color(0xCCFFFFFF),
-                            fontSize = 13.sp
+                            fontSize = 13.5.sp
                         )
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
+                    // 按腾讯视频/云视听极光用户习惯排布：左侧核心播控与选集线路，右侧倍速/比例/音轨/字幕/片头尾/更多
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -430,22 +442,13 @@ fun FullscreenVodPlayerContainer(
                             text = if (uiState.isPlaying) "暂停" else "播放",
                             icon = if (uiState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             compact = true,
-                            selected = true,
+                            isPrimaryHero = true,
                             onClick = {
                                 engine.togglePlayPause()
                                 bumpOsd()
                             }
                         )
                         if (vodInfo != null && !vodInfo.isSeriesEmpty) {
-                            TvActionButton(
-                                text = "上一集",
-                                icon = Icons.Default.SkipPrevious,
-                                compact = true,
-                                onClick = {
-                                    onPlayPrev()
-                                    bumpOsd()
-                                }
-                            )
                             TvActionButton(
                                 text = "下一集",
                                 icon = Icons.Default.SkipNext,
@@ -456,29 +459,32 @@ fun FullscreenVodPlayerContainer(
                                 }
                             )
                             TvActionButton(
-                                text = "选集/线路",
+                                text = "选集 / 线路",
+                                icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                selected = true,
                                 compact = true,
                                 onClick = { activeDialog = VodSubDialog.EPISODES }
                             )
+                            TvActionButton(
+                                text = "上一集",
+                                icon = Icons.Default.SkipPrevious,
+                                compact = true,
+                                onClick = {
+                                    onPlayPrev()
+                                    bumpOsd()
+                                }
+                            )
                         }
-                        TvActionButton(
-                            text = "重播",
-                            icon = Icons.Default.Refresh,
-                            compact = true,
-                            onClick = {
-                                onReplay()
-                                bumpOsd()
-                            }
-                        )
                         if (showParseSelector) {
                             TvActionButton(
                                 text = "解析:${currentParse?.name ?: "默认"}",
+                                selected = true,
                                 compact = true,
                                 onClick = { activeDialog = VodSubDialog.PARSE_LIST }
                             )
                         }
                         TvActionButton(
-                            text = "倍速:${String.format(Locale.US, "%.2fx", uiState.speed).trimEnd('0').trimEnd('.')}",
+                            text = "倍速 ${String.format(Locale.US, "%.2fx", uiState.speed).trimEnd('0').trimEnd('.')}",
                             compact = true,
                             onClick = {
                                 val nextIdx = (SPEED_OPTIONS.indexOfFirst { kotlin.math.abs(it - uiState.speed) < 0.05f } + 1) % SPEED_OPTIONS.size
@@ -494,8 +500,28 @@ fun FullscreenVodPlayerContainer(
                                 bumpOsd()
                             }
                         )
+                        if (uiState.audioTracks.isNotEmpty()) {
+                            TvActionButton(
+                                text = "音轨(${uiState.audioTracks.size})",
+                                compact = true,
+                                onClick = { activeDialog = VodSubDialog.AUDIO_TRACKS }
+                            )
+                        }
                         TvActionButton(
-                            text = "渲染:${HawkUtils.getExoRendererDesc()}",
+                            text = "字幕",
+                            icon = Icons.Default.ClosedCaption,
+                            compact = true,
+                            onClick = { activeDialog = VodSubDialog.SUBTITLE_SETTINGS }
+                        )
+                        if (vodInfo != null) {
+                            TvActionButton(
+                                text = "跳过片头尾",
+                                compact = true,
+                                onClick = { activeDialog = VodSubDialog.SKIP_INTRO_OUTRO }
+                            )
+                        }
+                        TvActionButton(
+                            text = "解码:${HawkUtils.getExoRendererDesc()}",
                             icon = Icons.Default.Settings,
                             compact = true,
                             onClick = {
@@ -504,23 +530,20 @@ fun FullscreenVodPlayerContainer(
                             }
                         )
                         TvActionButton(
-                            text = "字幕",
-                            icon = Icons.Default.ClosedCaption,
+                            text = "重播",
+                            icon = Icons.Default.Refresh,
                             compact = true,
-                            onClick = { activeDialog = VodSubDialog.SUBTITLE_SETTINGS }
+                            onClick = {
+                                onReplay()
+                                bumpOsd()
+                            }
                         )
-                        if (uiState.audioTracks.isNotEmpty()) {
+                        if (uiState.currentUrl.isNotEmpty()) {
                             TvActionButton(
-                                text = "音轨(${uiState.audioTracks.size})",
+                                text = "外部播放",
+                                icon = Icons.Default.OpenInNew,
                                 compact = true,
-                                onClick = { activeDialog = VodSubDialog.AUDIO_TRACKS }
-                            )
-                        }
-                        if (vodInfo != null) {
-                            TvActionButton(
-                                text = "片头/片尾",
-                                compact = true,
-                                onClick = { activeDialog = VodSubDialog.SKIP_INTRO_OUTRO }
+                                onClick = { activeDialog = VodSubDialog.EXTERNAL_PLAYERS }
                             )
                         }
                     }
@@ -900,9 +923,12 @@ private fun EpisodePickerDialog(
             val startIdx = selectedGroup * groupSize
             val endIdx = minOf(startIdx + groupSize, episodes.size)
             val slice = if (startIdx < endIdx) episodes.subList(startIdx, endIdx) else emptyList()
+            val isLongLabel = remember(episodes) {
+                episodes.take(12).any { (it.name?.trim()?.length ?: 0) > 7 }
+            }
 
             LazyVerticalGrid(
-                columns = GridCells.Fixed(4),
+                columns = GridCells.Fixed(if (isLongLabel) 3 else 5),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.height(260.dp)

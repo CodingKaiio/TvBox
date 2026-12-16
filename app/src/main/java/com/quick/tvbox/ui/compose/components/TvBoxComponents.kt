@@ -26,13 +26,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,9 +53,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,17 +64,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
-import com.quick.tvbox.R
 import com.quick.tvbox.ui.compose.image.TvBoxCoilLoader
+import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.ui.compose.theme.LocalTvBoxPalette
 
+private val RATING_NOTE_REGEX = Regex("^\\d(\\.\\d)?分?$")
+
 /**
- * 兼顾电视遥控器（D-Pad 焦点缩放 + 高亮描边）与手机触屏（无粘滞点击 + 长按）的通用可聚焦容器。
- * 使用 graphicsLayer 执行 GPU 缩放，绝不触发父布局 Measure/Layout，保障低配电视盒子 60fps 流畅滚动。
+ * 兼顾电视遥控器（D-Pad 焦点悬浮置顶放大 + 极光高亮白框）与手机触屏（无粘滞点击 + 长按）的通用可聚焦容器。
+ * 使用 graphicsLayer + zIndex 执行 GPU 缩放，焦点态卡片自动悬浮于相邻元素之上且绝不触发父布局重排。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -87,7 +90,7 @@ fun TvFocusableSurface(
     focusScale: Float = 1.05f,
     focusBorderWidth: Dp = 2.dp,
     shape: Shape = RoundedCornerShape(10.dp),
-    defaultBg: Color = Color(0x33FFFFFF),
+    defaultBg: Color = Color(0x26FFFFFF),
     selectedBg: Color? = null,
     focusedBg: Color? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -97,26 +100,32 @@ fun TvFocusableSurface(
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused && enabled) focusScale else 1.0f,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = tween(durationMillis = 130),
         label = "tvFocusScale"
     )
     val interactionSource = remember { MutableInteractionSource() }
 
     val bg = when {
-        !enabled -> Color(0x1AFFFFFF)
+        !enabled -> Color(0x14FFFFFF)
         isFocused -> focusedBg ?: palette.primary
-        selected -> selectedBg ?: palette.primary50
+        selected -> selectedBg ?: palette.primary30
         else -> defaultBg
     }
     val borderColor = when {
         isFocused && enabled -> Color.White
         selected -> palette.primary
-        else -> Color(0x22FFFFFF)
+        else -> Color(0x1AFFFFFF)
     }
-    val borderWidth = if (isFocused && enabled) focusBorderWidth else if (focusBorderWidth == 0.dp) 0.dp else 1.dp
+    val borderWidth = when {
+        isFocused && enabled -> focusBorderWidth
+        focusBorderWidth == 0.dp -> 0.dp
+        selected -> 1.2.dp
+        else -> 0.8.dp
+    }
 
     Box(
         modifier = modifier
+            .zIndex(if (isFocused) 1f else 0f)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -136,7 +145,7 @@ fun TvFocusableSurface(
             }
             .clip(shape)
             .background(bg, shape)
-            .border(borderWidth, borderColor, shape)
+            .then(if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, shape) else Modifier)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -151,6 +160,11 @@ fun TvFocusableSurface(
     }
 }
 
+/**
+ * 极光/腾讯视频风格通用操作按钮：
+ * - isPrimaryHero = true 时呈现详情页主视觉焦点大按钮（如「全屏播放 / 立即播放」）；
+ * - 普通按钮采用半透明磨砂胶囊造型，获焦时平滑放大并亮起主题色与高对比白边。
+ */
 @Composable
 fun TvActionButton(
     text: String,
@@ -159,26 +173,41 @@ fun TvActionButton(
     icon: ImageVector? = null,
     selected: Boolean = false,
     enabled: Boolean = true,
-    compact: Boolean = false
+    compact: Boolean = false,
+    isPrimaryHero: Boolean = false
 ) {
     val palette = LocalTvBoxPalette.current
+    val shape = when {
+        isPrimaryHero -> RoundedCornerShape(22.dp)
+        compact -> RoundedCornerShape(18.dp)
+        else -> RoundedCornerShape(20.dp)
+    }
+    val hPad = when {
+        isPrimaryHero -> 22.dp
+        compact -> 14.dp
+        else -> 18.dp
+    }
+    val vPad = when {
+        isPrimaryHero -> 10.dp
+        compact -> 7.dp
+        else -> 9.dp
+    }
     TvFocusableSurface(
         onClick = onClick,
-        selected = selected,
+        selected = selected || isPrimaryHero,
         enabled = enabled,
-        shape = RoundedCornerShape(if (compact) 8.dp else 10.dp),
-        defaultBg = Color(0x2BFFFFFF),
-        selectedBg = palette.primary80,
+        focusScale = if (isPrimaryHero) 1.07f else 1.05f,
+        focusBorderWidth = 2.dp,
+        shape = shape,
+        defaultBg = if (isPrimaryHero) palette.primary else Color(0x24FFFFFF),
+        selectedBg = if (isPrimaryHero) palette.primary else palette.primary50,
         focusedBg = palette.primary,
-        contentPadding = PaddingValues(
-            horizontal = if (compact) 12.dp else 16.dp,
-            vertical = if (compact) 7.dp else 10.dp
-        ),
+        contentPadding = PaddingValues(horizontal = hPad, vertical = vPad),
         modifier = modifier
     ) { isFocused ->
         val contentColor = when {
             !enabled -> Color(0x66FFFFFF)
-            isFocused -> palette.onPrimary
+            isFocused || isPrimaryHero -> palette.onPrimary
             else -> Color.White
         }
         Row(
@@ -190,18 +219,163 @@ fun TvActionButton(
                     imageVector = icon,
                     contentDescription = text,
                     tint = contentColor,
-                    modifier = Modifier.size(if (compact) 16.dp else 18.dp)
+                    modifier = Modifier.size(if (isPrimaryHero) 19.dp else if (compact) 15.dp else 17.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(if (compact) 5.dp else 6.dp))
             }
             Text(
                 text = text,
                 color = contentColor,
-                fontSize = if (compact) 13.sp else 14.sp,
-                fontWeight = if (isFocused || selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = if (isPrimaryHero) 15.sp else if (compact) 13.sp else 14.sp,
+                fontWeight = if (isPrimaryHero || isFocused || selected) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+/**
+ * 云视听极光 / 腾讯视频 TV 顶部大字频道导航标签（如：精选、电视剧、电影、综艺、动漫）：
+ * - 未获焦时无厚重底框，采用大字号 + 底部发光主题色短横条指示当前频道；
+ * - 遥控器获焦时高亮胶囊背景 + 微放大，3 米客厅视距一目了然。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun TvChannelTab(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    hasDropdownHint: Boolean = false
+) {
+    val palette = LocalTvBoxPalette.current
+    val isMobile = LocalIsMobile.current
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.08f else 1.0f,
+        animationSpec = tween(durationMillis = 130),
+        label = "channelTabScale"
+    )
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .zIndex(if (isFocused) 1f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+                when {
+                    isFocused -> palette.primary
+                    else -> Color.Transparent
+                },
+                RoundedCornerShape(20.dp)
+            )
+            .then(
+                if (isFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
+                else Modifier
+            )
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .focusable(interactionSource = interactionSource)
+            .padding(
+                horizontal = if (isMobile) 12.dp else 16.dp,
+                vertical = if (isMobile) 5.dp else 6.dp
+            )
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val labelText = if (hasDropdownHint && selected) "$text ▾" else text
+            Text(
+                text = labelText,
+                color = when {
+                    isFocused -> palette.onPrimary
+                    selected -> Color.White
+                    else -> Color(0xB3FFFFFF)
+                },
+                fontSize = when {
+                    isMobile -> if (selected) 16.sp else 14.sp
+                    selected || isFocused -> 18.sp
+                    else -> 16.sp
+                },
+                fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Box(
+                modifier = Modifier
+                    .width(if (selected && !isFocused) 20.dp else 0.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (selected && !isFocused) palette.primary else Color.Transparent)
+            )
+        }
+    }
+}
+
+/**
+ * 云视听极光 TV 首页「金刚区」功能入口磁贴（区分于普通胶囊按钮与影视海报，提升客厅大屏视觉呼吸感）
+ */
+@Composable
+fun TvAuroraFeatureTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalTvBoxPalette.current
+    TvFocusableSurface(
+        onClick = onClick,
+        focusScale = 1.06f,
+        focusBorderWidth = 2.dp,
+        shape = RoundedCornerShape(12.dp),
+        defaultBg = Color(0xCC1A1E2E),
+        focusedBg = palette.primary,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        modifier = modifier
+    ) { isFocused ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(if (isFocused) Color(0x33FFFFFF) else accentColor.copy(alpha = 0.22f))
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = if (isFocused) palette.onPrimary else accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = title,
+                    color = if (isFocused) palette.onPrimary else Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    text = subtitle,
+                    color = if (isFocused) palette.onPrimary.copy(alpha = 0.85f) else Color(0x99FFFFFF),
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -217,15 +391,19 @@ fun TvFilterChip(
     TvFocusableSurface(
         onClick = onClick,
         selected = selected,
-        focusScale = 1.06f,
+        focusScale = 1.05f,
         shape = RoundedCornerShape(16.dp),
-        defaultBg = Color(0x22FFFFFF),
-        selectedBg = palette.primary,
+        defaultBg = Color(0x1FFFFFFF),
+        selectedBg = palette.primary30,
         focusedBg = palette.primary,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
         modifier = modifier
     ) { isFocused ->
-        val fg = if (isFocused || selected) palette.onPrimary else Color(0xDDFFFFFF)
+        val fg = when {
+            isFocused -> palette.onPrimary
+            selected -> Color.White
+            else -> Color(0xCCFFFFFF)
+        }
         Text(
             text = text,
             color = fg,
@@ -237,8 +415,11 @@ fun TvFilterChip(
 }
 
 /**
- * 影视海报卡片（兼顾遥控器焦点放大、备注角标、站点来源角标、历史/收藏删除遮罩与 Coil 显存限流解码）
+ * 极光 TV / 腾讯视频风格影视海报卡片：
+ * - 海报本体采用圆角 12dp + 获焦高光白框描边，底部片名独立左对齐展示（不再整块染红，清晰耐看）；
+ * - 自动识别豆瓣评分（如 8.9）在右上角渲染腾讯视频同款琥珀金斜体评分角标，普通更新集数（如 更新至18集）在右下角渐变阴影内清晰展示。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaPosterCard(
     title: String,
@@ -252,121 +433,177 @@ fun MediaPosterCard(
     onLongClick: (() -> Unit)? = null
 ) {
     val palette = LocalTvBoxPalette.current
-    TvFocusableSurface(
-        onClick = onClick,
-        onLongClick = onLongClick,
-        focusScale = 1.06f,
-        shape = RoundedCornerShape(10.dp),
-        defaultBg = Color(0xFF1B1E2B),
-        focusedBg = Color(0xFF25293A),
+    val isMobile = LocalIsMobile.current
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.06f else 1.0f,
+        animationSpec = tween(durationMillis = 135),
+        label = "posterFocusScale"
+    )
+    val interactionSource = remember { MutableInteractionSource() }
+    val cleanNote = note?.trim().orEmpty()
+    val isRatingScore = remember(cleanNote) {
+        cleanNote.isNotEmpty() && RATING_NOTE_REGEX.matches(cleanNote)
+    }
+
+    Column(
         modifier = modifier
-    ) { isFocused ->
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(0.72f)
-                    .background(Color(0xFF141620))
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Movie,
-                    contentDescription = null,
-                    tint = Color(0x33FFFFFF),
-                    modifier = Modifier.size(36.dp)
-                )
-                AsyncImage(
-                    model = TvBoxCoilLoader.wrapModel(picUrl),
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // 左上角数据源标签
-                if (!sourceBadge.isNullOrBlank()) {
-                    Text(
-                        text = sourceBadge,
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .widthIn(max = 96.dp)
-                            .background(palette.primary80, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+            .zIndex(if (isFocused) 1f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .onFocusChanged { isFocused = it.isFocused }
+            .onKeyEvent { keyEvent ->
+                if (onLongClick != null && keyEvent.type == KeyEventType.KeyDown &&
+                    keyEvent.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_MENU
+                ) {
+                    onLongClick()
+                    true
+                } else {
+                    false
                 }
+            }
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .focusable(interactionSource = interactionSource)
+    ) {
+        val posterShape = RoundedCornerShape(if (isMobile) 9.dp else 11.dp)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.715f)
+                .clip(posterShape)
+                .background(Color(0xFF171A26), posterShape)
+                .then(
+                    if (isFocused) {
+                        Modifier.border(2.5.dp, Color.White, posterShape)
+                    } else {
+                        Modifier.border(0.8.dp, Color(0x1FFFFFFF), posterShape)
+                    }
+                )
+        ) {
+            Icon(
+                imageVector = Icons.Default.Movie,
+                contentDescription = null,
+                tint = Color(0x28FFFFFF),
+                modifier = Modifier.size(34.dp)
+            )
+            AsyncImage(
+                model = TvBoxCoilLoader.wrapModel(picUrl),
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
 
-                // 右上角/底部更新备注或豆瓣评分
-                if (!note.isNullOrBlank()) {
+            // 左上角站点来源胶囊角标
+            if (!sourceBadge.isNullOrBlank()) {
+                Text(
+                    text = sourceBadge,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .widthIn(max = 98.dp)
+                        .background(palette.primary.copy(alpha = 0.88f), RoundedCornerShape(5.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+
+            // 右上角：琥珀金评分角标（如 8.9）
+            if (isRatingScore) {
+                Text(
+                    text = cleanNote,
+                    color = Color(0xFFFFCA28),
+                    fontSize = if (isMobile) 11.sp else 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontStyle = FontStyle.Italic,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .background(Color(0xBF0E1018), RoundedCornerShape(5.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            } else if (cleanNote.isNotEmpty()) {
+                // 底部渐变阴影 + 右下角更新集数/画质备注（如 更新至24集 / HD）
+                Box(
+                    contentAlignment = Alignment.BottomEnd,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color(0xE6080A10))
+                            )
+                        )
+                        .padding(horizontal = 7.dp, vertical = 5.dp)
+                ) {
                     Text(
-                        text = note,
-                        color = Color.White,
-                        fontSize = 10.sp,
+                        text = cleanNote,
+                        color = Color(0xF2FFFFFF),
+                        fontSize = if (isMobile) 10.5.sp else 11.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color(0xD9000000))
-                                )
-                            )
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
                         textAlign = TextAlign.End
                     )
                 }
-
-                // 删除模式覆盖层
-                if (deleteMode) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xAA000000))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "删除",
-                            tint = Color(0xFFFF5252),
-                            modifier = Modifier.size(36.dp)
-                        )
-                    }
-                }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (isFocused) palette.primary else Color(0xFF1B1E2B))
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = title,
-                    color = if (isFocused) palette.onPrimary else Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = subtitle,
-                        color = if (isFocused) palette.onPrimary.copy(alpha = 0.85f) else Color(0x99FFFFFF),
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
+            // 删除模式半透明遮罩
+            if (deleteMode) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xB3000000))
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "删除",
+                        tint = Color(0xFFFF5252),
+                        modifier = Modifier.size(36.dp)
                     )
                 }
             }
+        }
+
+        // 海报下方片名与副标题（参考云视听极光与腾讯视频：左对齐、留白通透、获焦提亮不糊底）
+        Spacer(modifier = Modifier.height(if (isMobile) 5.dp else 7.dp))
+        Text(
+            text = title,
+            color = if (isFocused) Color.White else Color(0xEBFFFFFF),
+            fontSize = if (isMobile) 13.sp else 14.sp,
+            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp)
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = if (isFocused) Color(0xCCFFFFFF) else Color(0x8CFFFFFF),
+                fontSize = if (isMobile) 11.sp else 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp)
+            )
         }
     }
 }
@@ -394,10 +631,10 @@ fun TvAdaptiveDialog(
             modifier = Modifier
                 .width(effectiveWidth)
                 .heightIn(max = maxDialogHeight)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xF51A1D29))
-                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp))
-                .padding(if (effectiveWidth < 420.dp) 14.dp else 20.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xF7161924))
+                .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(18.dp))
+                .padding(if (effectiveWidth < 420.dp) 15.dp else 22.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -411,7 +648,9 @@ fun TvAdaptiveDialog(
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 )
                 TvActionButton(
                     text = "关闭",
@@ -420,7 +659,7 @@ fun TvAdaptiveDialog(
                     onClick = onDismiss
                 )
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
             content()
         }
     }
