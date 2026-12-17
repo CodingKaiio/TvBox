@@ -1,47 +1,32 @@
 package com.quick.tvbox.api;
 
-import android.app.Activity;
 import android.net.Uri;
-import android.os.Handler;
-import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Base64;
 
 import com.quick.tvbox.catvod.crawler.JarLoader;
 import com.quick.tvbox.catvod.crawler.JsLoader;
 import com.quick.tvbox.catvod.crawler.Spider;
-import com.quick.tvbox.R;
-import com.quick.tvbox.base.App;
 import com.quick.tvbox.bean.IJKCode;
 import com.quick.tvbox.bean.LiveChannelGroup;
 import com.quick.tvbox.bean.LiveChannelItem;
 import com.quick.tvbox.bean.ParseBean;
 import com.quick.tvbox.bean.SourceBean;
-import com.quick.tvbox.server.ControlManager;
 import com.quick.tvbox.util.AES;
 import com.quick.tvbox.util.AdBlocker;
 import com.quick.tvbox.util.DefaultConfig;
 import com.quick.tvbox.util.HawkConfig;
 import com.quick.tvbox.util.M3U8;
-import com.quick.tvbox.util.MD5;
 import com.quick.tvbox.util.VideoParseRuler;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.lzy.okgo.OkGo;
-import com.lzy.okgo.callback.AbsCallback;
-import com.lzy.okgo.model.Response;
 import com.orhanobut.hawk.Hawk;
 
-import org.apache.commons.lang3.StringUtils;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -56,7 +41,7 @@ import java.util.regex.Pattern;
  * @description:
  */
 public class ApiConfig {
-    private static ApiConfig instance;
+    private static volatile ApiConfig instance;
     private final LinkedHashMap<String, SourceBean> sourceBeanList;
     private SourceBean mHomeSource;
     private ParseBean mDefaultParse;
@@ -66,18 +51,17 @@ public class ApiConfig {
     private List<IJKCode> ijkCodes;
     private String spider = null;
     private volatile String loadedApiUrl = "";
-    private volatile boolean mainJarLoaded = false;
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private String liveUrl = "";
+    private String liveEpg = "";
+    private int livePlayerType = -1;
+    private final List<String> adHosts = new ArrayList<>();
+    private final List<Runnable> pendingRules = new ArrayList<>();
     public String wallpaper = "";
     public JsonArray livePlayHeaders;
     private final SourceBean emptyHome = new SourceBean();
 
     private final JarLoader jarLoader = new JarLoader();
     private final JsLoader jsLoader = new JsLoader();
-
-    private final String userAgent = "okhttp/3.15";
-
-    private final String requestAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9";
 
     private ApiConfig() {
         sourceBeanList = new LinkedHashMap<>();
@@ -94,6 +78,14 @@ public class ApiConfig {
             }
         }
         return instance;
+    }
+
+    /** 恢复后重建任务栈而非杀进程，新首页必须从恢复的偏好重新加载。 */
+    public static void resetAfterRestore() {
+        VideoParseRuler.clearRule();
+        ApiConfig empty = new ApiConfig();
+        AdBlocker.replaceHosts(empty.adHosts);
+        instance = empty;
     }
 
     public static String FindResult(String json, String configKey) {
@@ -123,7 +115,7 @@ public class ApiConfig {
         return json;
     }
 
-    private static byte[] getImgJar(String body) {
+    static byte[] getImgJar(String body) {
         Pattern pattern = Pattern.compile("[A-Za-z0]{8}\\*\\*");
         Matcher matcher = pattern.matcher(body);
         if (matcher.find()) {
@@ -133,209 +125,44 @@ public class ApiConfig {
         return "".getBytes();
     }
 
-    public void loadConfig(boolean useCache, LoadConfigCallback callback, Activity activity) {
-        // Embedded Source : Update in Strings.xml if required
-        String apiUrl = Hawk.get(HawkConfig.API_URL, App.getRes().getString(R.string.app_source));
-        if (apiUrl.isEmpty()) {
-            callback.error("源地址为空");
-            return;
-        }
-        File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(apiUrl));
-        if (useCache && cache.exists()) {
-            try {
-                parseJson(apiUrl, cache);
-                callback.success();
-                return;
-            } catch (Throwable th) {
-                th.printStackTrace();
-            }
-        }
-        String TempKey = null, configUrl = "", pk = ";pk;";
-        if (apiUrl.contains(pk)) {
-            String[] a = apiUrl.split(pk);
-            TempKey = a[1];
-            if (apiUrl.startsWith("clan")) {
-                configUrl = clanToAddress(a[0]);
-            } else if (apiUrl.startsWith("http")) {
-                configUrl = a[0];
-            } else {
-                configUrl = "http://" + a[0];
-            }
-        } else if (apiUrl.startsWith("clan")) {
-            configUrl = clanToAddress(apiUrl);
-        } else if (!apiUrl.startsWith("http")) {
-            configUrl = "http://" + apiUrl;
-        } else {
-            configUrl = apiUrl;
-        }
-        System.out.println("API URL :" + configUrl);
-        String configKey = TempKey;
-        OkGo.<String>get(configUrl)
-                .headers("User-Agent", userAgent)
-                .headers("Accept", requestAccept)
-                .execute(new AbsCallback<String>() {
-                    @Override
-                    public void onSuccess(Response<String> response) {
-                        try {
-                            String json = response.body();
-                            parseJson(apiUrl, json);
-                            try {
-                                File cacheDir = cache.getParentFile();
-                                if (!cacheDir.exists())
-                                    cacheDir.mkdirs();
-                                if (cache.exists())
-                                    cache.delete();
-                                FileOutputStream fos = new FileOutputStream(cache);
-                                fos.write(json.getBytes("UTF-8"));
-                                fos.flush();
-                                fos.close();
-                            } catch (Throwable th) {
-                                th.printStackTrace();
-                            }
-                            callback.success();
-                        } catch (Throwable th) {
-                            th.printStackTrace();
-                            callback.error("解析配置失败");
-                        }
-                    }
-
-                    @Override
-                    public void onError(Response<String> response) {
-                        super.onError(response);
-                        if (cache.exists()) {
-                            try {
-                                parseJson(apiUrl, cache);
-                                callback.success();
-                                return;
-                            } catch (Throwable th) {
-                                th.printStackTrace();
-                            }
-                        }
-                        callback.error("拉取配置失败\n" + (response.getException() != null ? response.getException().getMessage() : ""));
-                    }
-
-                    public String convertResponse(okhttp3.Response response) throws Throwable {
-                        String result = "";
-                        if (response.body() == null) {
-                            result = "";
-                        } else {
-                            result = FindResult(response.body().string(), configKey);
-                        }
-                        if (apiUrl.startsWith("clan")) {
-                            result = clanContentFix(clanToAddress(apiUrl), result);
-                        }
-                        result = fixContentPath(apiUrl, result);
-                        return result;
-                    }
-                });
+    // 只解析候选配置；失败或取消时不能清空当前站点、爬虫和用户偏好。
+    static ApiConfig loadConfig(String apiUrl, String json, ClanAddress paths) {
+        ApiConfig candidate = new ApiConfig();
+        candidate.parseJson(apiUrl, json, paths);
+        return candidate;
     }
 
-    public void loadJar(boolean useCache, String spider, LoadConfigCallback callback) {
-        if (spider == null || spider.trim().isEmpty()) {
-            mainJarLoaded = true;
-            callback.success();
-            return;
-        }
-        String[] urls = spider.split(";md5;");
-        String jarUrl = urls[0];
-        String md5 = urls.length > 1 ? urls[1].trim() : "";
-        File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/csp.jar");
-
-        if (!md5.isEmpty() || useCache) {
-            if (cache.exists() && (useCache || MD5.getFileMd5(cache).equalsIgnoreCase(md5))) {
-                boolean ok = jarLoader.load(cache.getAbsolutePath());
-                mainJarLoaded = ok;
-                if (ok) {
-                    callback.success();
-                } else {
-                    callback.error("从缓存加载jar失败");
-                }
-                return;
-            }
-        }
-
-        boolean isJarInImg = jarUrl.startsWith("img+");
-        jarUrl = jarUrl.replace("img+", "");
-        OkGo.<File>get(jarUrl)
-                .headers("User-Agent", userAgent)
-                .headers("Accept", requestAccept)
-                .execute(new AbsCallback<File>() {
-
-                    @Override
-                    public File convertResponse(okhttp3.Response response) throws Throwable {
-                        File cacheDir = cache.getParentFile();
-                        if (!cacheDir.exists())
-                            cacheDir.mkdirs();
-                        if (cache.exists()) {
-                            cache.setWritable(true);
-                            cache.delete();
-                        }
-                        FileOutputStream fos = new FileOutputStream(cache);
-                        if (isJarInImg) {
-                            String respData = response.body().string();
-                            byte[] imgJar = getImgJar(respData);
-                            fos.write(imgJar);
-                        } else {
-                            fos.write(response.body().bytes());
-                        }
-                        fos.flush();
-                        fos.close();
-                        return cache;
-                    }
-
-                    @Override
-                    public void onSuccess(Response<File> response) {
-                        File jarFile = response.body();
-                        if (jarFile != null && jarFile.exists()) {
-                            boolean ok = jarLoader.load(jarFile.getAbsolutePath());
-                            mainJarLoaded = ok;
-                            if (ok) {
-                                callback.success();
-                            } else {
-                                callback.error("从网络上加载jar写入缓存后加载失败");
-                            }
-                        } else {
-                            callback.error("从网络上加载jar地址字节数据为空");
-                        }
-                    }
-
-                    @Override
-                    public void onError(Response<File> response) {
-                        super.onError(response);
-                        String errMsg = response.getException() != null ? response.getException().getMessage() : "未知网络错误";
-                        callback.error("从网络上加载jar失败：" + errMsg);
-                    }
-                });
+    boolean loadJar(File file) {
+        return jarLoader.load(file.getAbsolutePath());
     }
 
-    private void parseJson(String apiUrl, File f) throws Throwable {
-        System.out.println("从本地缓存加载" + f.getAbsolutePath());
-        BufferedReader bReader = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-        StringBuilder sb = new StringBuilder();
-        String s = "";
-        while ((s = bReader.readLine()) != null) {
-            sb.append(s + "\n");
-        }
-        bReader.close();
-        parseJson(apiUrl, sb.toString());
-    }
-
-    private void parseJson(String apiUrl, String jsonStr) {
-
-        JsonObject infoJson = new Gson().fromJson(jsonStr, JsonObject.class);
-        sourceBeanList.clear();
-        mHomeSource = null;
+    public void activate() {
         JsLoader.load();
-        // spider
+        VideoParseRuler.clearRule();
+        for (Runnable rule : pendingRules) rule.run();
+        pendingRules.clear();
+        AdBlocker.replaceHosts(adHosts);
+        setSourceBean(mHomeSource);
+        if (mDefaultParse != null) setDefaultParse(mDefaultParse);
+        if (!liveUrl.isEmpty()) putLiveHistory(liveUrl);
+        if (!liveEpg.isEmpty()) {
+            putEPGHistory(liveEpg);
+            if (Hawk.get(HawkConfig.EPG_URL, "").isEmpty()) Hawk.put(HawkConfig.EPG_URL, liveEpg);
+        }
+        if (livePlayerType != -1) Hawk.put(HawkConfig.LIVE_PLAYER_TYPE, livePlayerType);
+        instance = this;
+    }
+
+    private void parseJson(String apiUrl, String jsonStr, ClanAddress paths) {
+        JsonObject infoJson = new Gson().fromJson(jsonStr, JsonObject.class);
+        paths.fixConfig(infoJson);
         spider = DefaultConfig.safeJsonString(infoJson, "spider", "");
-        mainJarLoaded = spider == null || spider.trim().isEmpty();
-        loadedApiUrl = apiUrl != null ? apiUrl : "";
+        loadedApiUrl = apiUrl;
         // wallpaper
         wallpaper = DefaultConfig.safeJsonString(infoJson, "wallpaper", "");
         // 直播播放请求头
         livePlayHeaders = infoJson.getAsJsonArray("livePlayHeaders");
         // 远端站点源
-        SourceBean firstSite = null;
         JsonArray sites = infoJson.has("video") ? infoJson.getAsJsonObject("video").getAsJsonArray("sites") : infoJson.get("sites").getAsJsonArray();
         for (JsonElement opt : sites) {
             JsonObject obj = (JsonObject) opt;
@@ -345,6 +172,7 @@ public class ApiConfig {
             sb.setName(obj.get("name").getAsString().trim());
             sb.setType(obj.get("type").getAsInt());
             sb.setApi(obj.get("api").getAsString().trim());
+            if (siteKey.isEmpty() || sb.getName().isEmpty() || sb.getApi().isEmpty()) continue;
             sb.setSearchable(DefaultConfig.safeJsonInt(obj, "searchable", 1));
             sb.setQuickSearch(DefaultConfig.safeJsonInt(obj, "quickSearch", 1));
             sb.setFilterable(DefaultConfig.safeJsonInt(obj, "filterable", 1));
@@ -359,18 +187,18 @@ public class ApiConfig {
             sb.setPlayerType(DefaultConfig.safeJsonInt(obj, "playerType", -1));
             sb.setCategories(DefaultConfig.safeJsonStringList(obj, "categories"));
             sb.setClickSelector(DefaultConfig.safeJsonString(obj, "click", ""));
-            if (firstSite == null && sb.getHide() == 0)
-                firstSite = sb;
             sourceBeanList.put(siteKey, sb);
         }
-        if (sourceBeanList != null && sourceBeanList.size() > 0) {
-            String home = Hawk.get(HawkConfig.HOME_API, "");
-            SourceBean sh = getSource(home);
-            if (sh == null || sh.getHide() == 1)
-                setSourceBean(firstSite);
-            else
-                setSourceBean(sh);
+        SourceBean firstSite = null;
+        for (SourceBean site : sourceBeanList.values()) {
+            if (site.getHide() == 0) {
+                firstSite = site;
+                break;
+            }
         }
+        if (firstSite == null) throw new IllegalArgumentException("订阅没有可用的首页站点");
+        SourceBean saved = getSource(Hawk.get(HawkConfig.HOME_API, ""));
+        mHomeSource = saved == null || saved.getHide() != 0 ? firstSite : saved;
         // 需要使用vip解析的flag
         vipParseFlags = DefaultConfig.safeJsonStringList(infoJson, "flags");
         // 解析地址
@@ -394,141 +222,40 @@ public class ApiConfig {
             if (!TextUtils.isEmpty(defaultParse))
                 for (ParseBean pb : parseBeanList) {
                     if (pb.getName().equals(defaultParse))
-                        setDefaultParse(pb);
+                        mDefaultParse = pb;
                 }
             if (mDefaultParse == null)
-                setDefaultParse(parseBeanList.get(0));
+                mDefaultParse = parseBeanList.get(0);
         }
 
-        // takagen99: Check if Live URL is setup in Settings, if no, get from File Config
-        liveChannelGroupList.clear();           //修复从后台切换重复加载频道列表
-        String liveURL = Hawk.get(HawkConfig.LIVE_URL, "");
-        String epgURL  = Hawk.get(HawkConfig.EPG_URL, "");
-
-        String liveURL_final = null;
+        // 内置频道与用户设置的直播地址分开保存；切订阅后不再把旧源当作用户覆盖项。
         try {
-            if (infoJson.has("lives") && infoJson.get("lives").getAsJsonArray() != null) {
-                JsonObject livesOBJ = infoJson.get("lives").getAsJsonArray().get(0).getAsJsonObject();
-                String lives = livesOBJ.toString();
-                int index = lives.indexOf("proxy://");
-                if (index != -1) {
-                    int endIndex = lives.lastIndexOf("\"");
-                    String url = lives.substring(index, endIndex);
-                    url = DefaultConfig.checkReplaceProxy(url);
-
-                    //clan
-                    String extUrl = Uri.parse(url).getQueryParameter("ext");
-                    if (extUrl != null && !extUrl.isEmpty()) {
-                        String extUrlFix;
-                        if (extUrl.startsWith("http") || extUrl.startsWith("clan://")) {
-                            extUrlFix = extUrl;
-                        } else {
-                            extUrlFix = new String(Base64.decode(extUrl, Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP), "UTF-8");
-                        }
-                        if (extUrlFix.startsWith("clan://")) {
-                            extUrlFix = clanContentFix(clanToAddress(apiUrl), extUrlFix);
-                        }
-
-                        // takagen99: Capture Live URL into Config
-                        System.out.println("Live URL :" + extUrlFix);
-                        putLiveHistory(extUrlFix);
-                        // Overwrite with Live URL from Settings
-                        if (StringUtils.isBlank(liveURL)) {
-                            Hawk.put(HawkConfig.LIVE_URL, extUrlFix);
-                        } else {
-                            extUrlFix = liveURL;
-                        }
-
-                        // Final Live URL
-                        liveURL_final = extUrlFix;
-
-//                    // Encoding the Live URL
-//                    extUrlFix = Base64.encodeToString(extUrlFix.getBytes("UTF-8"), Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP);
-//                    url = url.replace(extUrl, extUrlFix);
+            JsonArray lives = infoJson.getAsJsonArray("lives");
+            if (lives != null && lives.size() > 0) {
+                JsonObject first = lives.get(0).getAsJsonObject();
+                liveEpg = DefaultConfig.safeJsonString(first, "epg", "");
+                livePlayerType = DefaultConfig.safeJsonInt(first, "playerType", -1);
+                Matcher proxy = Pattern.compile("proxy://[^\"]+").matcher(first.toString());
+                if (proxy.find()) {
+                    String ext = Uri.parse(DefaultConfig.checkReplaceProxy(proxy.group())).getQueryParameter("ext");
+                    if (!TextUtils.isEmpty(ext)) {
+                        String decoded = ext.contains("://") || ext.startsWith("./") || ext.startsWith("../")
+                                ? ext : new String(Base64.decode(ext, Base64.URL_SAFE), "UTF-8");
+                        // 旧版 proxy:// 的 ext 解码后才出现 clan://目录/文件，必须以点播源所在设备为根。
+                        liveUrl = paths.reference(decoded.trim());
                     }
-
-                    // takagen99 : Getting EPG URL from File Config & put into Settings
-                    if (livesOBJ.has("epg")) {
-                        String epg = livesOBJ.get("epg").getAsString();
-                        System.out.println("EPG URL :" + epg);
-                        putEPGHistory(epg);
-                        // Overwrite with EPG URL from Settings
-                        if (StringUtils.isBlank(epgURL)) {
-                            Hawk.put(HawkConfig.EPG_URL, epg);
-                        } else {
-                            Hawk.put(HawkConfig.EPG_URL, epgURL);
-                        }
-                    }
-
-//                // Populate Live Channel Listing
-//                LiveChannelGroup liveChannelGroup = new LiveChannelGroup();
-//                liveChannelGroup.setGroupName(url);
-//                liveChannelGroupList.add(liveChannelGroup);
-
-                } else {
-
-                    // if FongMi Live URL Formatting exists
-                    if (!lives.contains("type")) {
-                        loadLives(infoJson.get("lives").getAsJsonArray());
-                    } else {
-                        JsonObject fengMiLives = infoJson.get("lives").getAsJsonArray().get(0).getAsJsonObject();
-                        Hawk.put(HawkConfig.LIVE_PLAYER_TYPE, DefaultConfig.safeJsonInt(fengMiLives, "playerType", -1));
-                        String type = fengMiLives.get("type").getAsString();
-                        if (type.equals("0")) {
-                            String url = fengMiLives.get("url").getAsString();
-
-                            // takagen99 : Getting EPG URL from File Config & put into Settings
-                            if (fengMiLives.has("epg")) {
-                                String epg = fengMiLives.get("epg").getAsString();
-                                System.out.println("EPG URL :" + epg);
-                                putEPGHistory(epg);
-                                // Overwrite with EPG URL from Settings
-                                if (StringUtils.isBlank(epgURL)) {
-                                    Hawk.put(HawkConfig.EPG_URL, epg);
-                                } else {
-                                    Hawk.put(HawkConfig.EPG_URL, epgURL);
-                                }
-                            }
-
-                            if (url.startsWith("http")) {
-                                // takagen99: Capture Live URL into Settings
-                                System.out.println("Live URL :" + url);
-                                putLiveHistory(url);
-                                // Overwrite with Live URL from Settings
-                                if (StringUtils.isBlank(liveURL)) {
-                                    Hawk.put(HawkConfig.LIVE_URL, url);
-                                } else {
-                                    url = liveURL;
-                                }
-
-                                // Final Live URL
-                                liveURL_final = url;
-
-//                            url = Base64.encodeToString(url.getBytes("UTF-8"), Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP);
-                            }
-                        }
-                    }
+                } else if (first.has("channels")) {
+                    liveChannelGroupList.addAll(parseLives(lives));
+                } else if (DefaultConfig.safeJsonInt(first, "type", 0) == 0) {
+                    liveUrl = DefaultConfig.safeJsonString(first, "url", "");
                 }
-
-                // takagen99: Load Live Channel from settings URL (WIP)
-                if (StringUtils.isBlank(liveURL_final)) {
-                    liveURL_final = liveURL;
-                }
-                liveURL_final = Base64.encodeToString(liveURL_final.getBytes("UTF-8"), Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP);
-                liveURL_final = "http://127.0.0.1:9978/proxy?do=live&type=txt&ext=" + liveURL_final;
-                LiveChannelGroup liveChannelGroup = new LiveChannelGroup();
-                liveChannelGroup.setGroupName(liveURL_final);
-                liveChannelGroupList.add(liveChannelGroup);
             }
-
-
-        } catch (Throwable th) {
-            th.printStackTrace();
+        } catch (Exception ignored) {
+            // 可选直播段损坏不影响点播站点。
         }
 
         // Video parse rule for host
         if (infoJson.has("rules")) {
-            VideoParseRuler.clearRule();
             for(JsonElement oneHostRule : infoJson.getAsJsonArray("rules")) {
                 JsonObject obj = (JsonObject) oneHostRule;
                 if (obj.has("host")) {
@@ -541,7 +268,7 @@ public class ApiConfig {
                             rule.add(oneRule);
                         }
                         if (rule.size() > 0) {
-                            VideoParseRuler.addHostRule(host, rule);
+                            pendingRules.add(() -> VideoParseRuler.addHostRule(host, rule));
                         }
                     }
                     if (obj.has("filter")) {
@@ -552,7 +279,7 @@ public class ApiConfig {
                             filter.add(oneFilter);
                         }
                         if (filter.size() > 0) {
-                            VideoParseRuler.addHostFilter(host, filter);
+                            pendingRules.add(() -> VideoParseRuler.addHostFilter(host, filter));
                         }
                     }
                 }
@@ -569,8 +296,8 @@ public class ApiConfig {
                     JsonArray array = obj.getAsJsonArray("hosts");
                     for (JsonElement one : array) {
                         String host = one.getAsString();
-                        VideoParseRuler.addHostRule(host, rule);
-                        VideoParseRuler.addHostRegex(host, ads);
+                        pendingRules.add(() -> VideoParseRuler.addHostRule(host, rule));
+                        pendingRules.add(() -> VideoParseRuler.addHostRegex(host, ads));
                     }
                 }
             }
@@ -578,20 +305,9 @@ public class ApiConfig {
 
         String defaultIJKADS = "{\"ijk\":[{\"options\":[{\"name\":\"opensles\",\"category\":4,\"value\":\"0\"},{\"name\":\"overlay-format\",\"category\":4,\"value\":\"842225234\"},{\"name\":\"framedrop\",\"category\":4,\"value\":\"0\"},{\"name\":\"soundtouch\",\"category\":4,\"value\":\"1\"},{\"name\":\"start-on-prepared\",\"category\":4,\"value\":\"1\"},{\"name\":\"http-detect-rangeupport\",\"category\":1,\"value\":\"0\"},{\"name\":\"fflags\",\"category\":1,\"value\":\"fastseek\"},{\"name\":\"skip_loop_filter\",\"category\":2,\"value\":\"48\"},{\"name\":\"reconnect\",\"category\":4,\"value\":\"1\"},{\"name\":\"enable-accurate-seek\",\"category\":4,\"value\":\"0\"},{\"name\":\"mediacodec\",\"category\":4,\"value\":\"0\"},{\"name\":\"mediacodec-auto-rotate\",\"category\":4,\"value\":\"0\"},{\"name\":\"mediacodec-handle-resolution-change\",\"category\":4,\"value\":\"0\"},{\"name\":\"mediacodec-hevc\",\"category\":4,\"value\":\"0\"},{\"name\":\"dns_cache_timeout\",\"category\":1,\"value\":\"600000000\"}],\"group\":\"软解码\"},{\"options\":[{\"name\":\"opensles\",\"category\":4,\"value\":\"0\"},{\"name\":\"overlay-format\",\"category\":4,\"value\":\"842225234\"},{\"name\":\"framedrop\",\"category\":4,\"value\":\"0\"},{\"name\":\"soundtouch\",\"category\":4,\"value\":\"1\"},{\"name\":\"start-on-prepared\",\"category\":4,\"value\":\"1\"},{\"name\":\"http-detect-rangeupport\",\"category\":1,\"value\":\"0\"},{\"name\":\"fflags\",\"category\":1,\"value\":\"fastseek\"},{\"name\":\"skip_loop_filter\",\"category\":2,\"value\":\"48\"},{\"name\":\"reconnect\",\"category\":4,\"value\":\"1\"},{\"name\":\"enable-accurate-seek\",\"category\":4,\"value\":\"0\"},{\"name\":\"mediacodec\",\"category\":4,\"value\":\"1\"},{\"name\":\"mediacodec-auto-rotate\",\"category\":4,\"value\":\"1\"},{\"name\":\"mediacodec-handle-resolution-change\",\"category\":4,\"value\":\"1\"},{\"name\":\"mediacodec-hevc\",\"category\":4,\"value\":\"1\"},{\"name\":\"dns_cache_timeout\",\"category\":1,\"value\":\"600000000\"}],\"group\":\"硬解码\"}],\"ads\":[\"mimg.0c1q0l.cn\",\"www.googletagmanager.com\",\"www.google-analytics.com\",\"mc.usihnbcq.cn\",\"mg.g1mm3d.cn\",\"mscs.svaeuzh.cn\",\"cnzz.hhttm.top\",\"tp.vinuxhome.com\",\"cnzz.mmstat.com\",\"www.baihuillq.com\",\"s23.cnzz.com\",\"z3.cnzz.com\",\"c.cnzz.com\",\"stj.v1vo.top\",\"z12.cnzz.com\",\"img.mosflower.cn\",\"tips.gamevvip.com\",\"ehwe.yhdtns.com\",\"xdn.cqqc3.com\",\"www.jixunkyy.cn\",\"sp.chemacid.cn\",\"hm.baidu.com\",\"s9.cnzz.com\",\"z6.cnzz.com\",\"um.cavuc.com\",\"mav.mavuz.com\",\"wofwk.aoidf3.com\",\"z5.cnzz.com\",\"xc.hubeijieshikj.cn\",\"tj.tianwenhu.com\",\"xg.gars57.cn\",\"k.jinxiuzhilv.com\",\"cdn.bootcss.com\",\"ppl.xunzhuo123.com\",\"xomk.jiangjunmh.top\",\"img.xunzhuo123.com\",\"z1.cnzz.com\",\"s13.cnzz.com\",\"xg.huataisangao.cn\",\"z7.cnzz.com\",\"xg.huataisangao.cn\",\"z2.cnzz.com\",\"s96.cnzz.com\",\"q11.cnzz.com\",\"thy.dacedsfa.cn\",\"xg.whsbpw.cn\",\"s19.cnzz.com\",\"z8.cnzz.com\",\"s4.cnzz.com\",\"f5w.as12df.top\",\"ae01.alicdn.com\",\"www.92424.cn\",\"k.wudejia.com\",\"vivovip.mmszxc.top\",\"qiu.xixiqiu.com\",\"cdnjs.hnfenxun.com\",\"cms.qdwght.com\"]}";
         JsonObject defaultJson = new Gson().fromJson(defaultIJKADS, JsonObject.class);
-        // 广告地址
-        if (AdBlocker.isEmpty()) {
-//            AdBlocker.clear();
-            //追加的广告拦截
-            if (infoJson.has("ads")) {
-                for (JsonElement host : infoJson.getAsJsonArray("ads")) {
-                    AdBlocker.addAdHost(host.getAsString());
-                }
-            } else {
-                //默认广告拦截
-                for (JsonElement host : defaultJson.getAsJsonArray("ads")) {
-                    AdBlocker.addAdHost(host.getAsString());
-                }
-            }
+        for (JsonElement host : (infoJson.has("ads") ? infoJson : defaultJson).getAsJsonArray("ads")) {
+            String name = host.getAsString().trim();
+            if (!name.isEmpty()) adHosts.add(name);
         }
         // IJK解码配置
         if (ijkCodes == null) {
@@ -649,8 +365,8 @@ public class ApiConfig {
         }
     }
 
-    public void loadLives(JsonArray livesArray) {
-        liveChannelGroupList.clear();
+    public static List<LiveChannelGroup> parseLives(JsonArray livesArray) {
+        List<LiveChannelGroup> liveChannelGroupList = new ArrayList<>();
         int groupIndex = 0;
         int channelIndex = 0;
         int channelNum = 0;
@@ -670,14 +386,13 @@ public class ApiConfig {
                 JsonObject obj = (JsonObject) channelElement;
                 LiveChannelItem liveChannelItem = new LiveChannelItem();
                 liveChannelItem.setChannelName(obj.get("name").getAsString().trim());
-                liveChannelItem.setChannelIndex(channelIndex++);
-                liveChannelItem.setChannelNum(++channelNum);
                 ArrayList<String> urls = DefaultConfig.safeJsonStringList(obj, "urls");
                 ArrayList<String> sourceNames = new ArrayList<>();
                 ArrayList<String> sourceUrls = new ArrayList<>();
                 int sourceIndex = 1;
                 for (String url : urls) {
                     String[] splitText = url.split("\\$", 2);
+                    if (splitText[0].trim().isEmpty()) continue;
                     sourceUrls.add(splitText[0]);
                     if (splitText.length > 1)
                         sourceNames.add(splitText[1]);
@@ -685,12 +400,20 @@ public class ApiConfig {
                         sourceNames.add("源" + sourceIndex);
                     sourceIndex++;
                 }
+                if (sourceUrls.isEmpty()) continue;
+                liveChannelItem.setChannelIndex(channelIndex++);
+                liveChannelItem.setChannelNum(++channelNum);
                 liveChannelItem.setChannelSourceNames(sourceNames);
                 liveChannelItem.setChannelUrls(sourceUrls);
                 liveChannelGroup.getLiveChannels().add(liveChannelItem);
             }
             liveChannelGroupList.add(liveChannelGroup);
         }
+        return liveChannelGroupList;
+    }
+
+    public String getLiveUrl() {
+        return liveUrl;
     }
 
     public String getSpider() {
@@ -699,10 +422,6 @@ public class ApiConfig {
 
     public String getLoadedApiUrl() {
         return loadedApiUrl;
-    }
-
-    public boolean isMainJarLoaded() {
-        return mainJarLoaded || getSpider().trim().isEmpty() || jarLoader.isMainLoaded();
     }
 
     public Spider getCSP(SourceBean sourceBean) {
@@ -728,14 +447,6 @@ public class ApiConfig {
 
     public JSONObject jsonExtMix(String flag, String key, String name, LinkedHashMap<String, HashMap<String, String>> jxs, String url) {
         return jarLoader.jsonExtMix(flag, key, name, jxs, url);
-    }
-
-    public interface LoadConfigCallback {
-        void success();
-
-        void retry();
-
-        void error(String msg);
     }
 
     public interface FastParseCallback {
@@ -807,38 +518,4 @@ public class ApiConfig {
     public JsonArray getLivePlayHeaders() {
         return livePlayHeaders;
     }
-
-    String clanToAddress(String lanLink) {
-        if (lanLink.startsWith("clan://localhost/")) {
-            return lanLink.replace("clan://localhost/", ControlManager.get().getAddress(true) + "file/");
-        } else {
-            String link = lanLink.substring(7);
-            int end = link.indexOf('/');
-            return "http://" + link.substring(0, end) + "/file/" + link.substring(end + 1);
-        }
-    }
-
-    String clanContentFix(String lanLink, String content) {
-        String fix = lanLink.substring(0, lanLink.indexOf("/file/") + 6);
-        return content.replace("clan://", fix);
-    }
-
-    String fixContentPath(String url, String content) {
-        if (content.contains("\"./")) {
-            if (!url.startsWith("http") && !url.startsWith("clan://")) {
-                url = "http://" + url;
-            }
-            if (url.startsWith("clan://")) url = clanToAddress(url);
-            content = content.replace("./", url.substring(0, url.lastIndexOf("/") + 1));
-        }
-        return content;
-    }
-
-    String miTV(String url) {
-        if (url.startsWith("p") || url.startsWith("mitv")) {
-
-        }
-        return url;
-    }
-
 }

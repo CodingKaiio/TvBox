@@ -23,7 +23,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,6 +59,7 @@ import com.lzy.okgo.OkGo
 import com.orhanobut.hawk.Hawk
 import com.quick.tvbox.MainActivity
 import com.quick.tvbox.api.ApiConfig
+import com.quick.tvbox.api.SubscriptionLoader
 import com.quick.tvbox.bean.LiveChannelGroup
 import com.quick.tvbox.bean.LiveChannelItem
 import com.quick.tvbox.player.compose.ComposeVideoPlayer
@@ -63,6 +67,7 @@ import com.quick.tvbox.player.engine.ExoPlayerEngine
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
+import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.DefaultConfig
 import com.quick.tvbox.util.EpgUtil
 import com.quick.tvbox.util.HawkConfig
@@ -92,10 +97,13 @@ private val TIMEOUT_SEC_OPTIONS = listOf(5, 8, 10, 15, 20, 30)
  */
 @Composable
 fun LivePlayScreen(
+    config: ApiConfig,
+    onConfigure: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val isMobile = LocalIsMobile.current
 
     DisposableEffect(activity) {
         MainActivity.setLandscapeFullscreen(activity, true)
@@ -107,8 +115,41 @@ fun LivePlayScreen(
     val uiState by engine.uiState.collectAsState()
     val rootFocusRequester = remember { FocusRequester() }
 
-    val allGroups = remember { ApiConfig.get().channelGroupList ?: emptyList() }
+    val standalone = remember { Hawk.get(HawkConfig.LIVE_URL, "") }
+    val liveUrl = standalone.ifBlank { config.liveUrl }
+    val embedded = config.takeIf { standalone.isBlank() }
+    var allGroups by remember(embedded) { mutableStateOf<List<LiveChannelGroup>>(emptyList()) }
+    var listError by remember(embedded) { mutableStateOf<String?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(embedded, retry) {
+        listError = null
+        try {
+            allGroups = if (liveUrl.isNotBlank()) SubscriptionLoader().loadLive(liveUrl)
+                else config.channelGroupList.filter { !it.liveChannels.isNullOrEmpty() }
+            if (allGroups.isEmpty()) listError = "暂无直播频道，请在设置中添加直播订阅"
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            listError = (e as? SubscriptionLoader.Failure)?.message ?: "直播列表加载失败，请检查地址或文件授权"
+        }
+    }
+    if (allGroups.isEmpty()) {
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (listError == null) CircularProgressIndicator()
+                Text(listError ?: "正在加载直播频道", color = Color.White)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (listError != null) TvActionButton("配置直播订阅", selected = true, onClick = onConfigure)
+                    TvActionButton("返回", onClick = onBack)
+                    if (listError != null && liveUrl.isNotEmpty()) TvActionButton("重试", onClick = { retry++ })
+                }
+            }
+        }
+        return
+    }
     val unlockedGroups = remember { mutableStateListOf<String>() }
+    val playbackOwner = remember(allGroups) { Any() }
+    var channelAttempt by remember { mutableIntStateOf(0) }
 
     var playingGroupIdx by remember { mutableIntStateOf(0) }
     var playingChannelIdx by remember { mutableIntStateOf(0) }
@@ -158,6 +199,7 @@ fun LivePlayScreen(
     }
 
     fun playChannel(groupIndex: Int, channelIndex: Int) {
+        if (!engine.ownsPlayback(playbackOwner)) return
         val grp = allGroups.getOrNull(groupIndex) ?: return
         val pwd = grp.groupPassword.orEmpty()
         if (pwd.isNotEmpty() && !skipPassword && !unlockedGroups.contains(grp.groupName)) {
@@ -166,6 +208,7 @@ fun LivePlayScreen(
             return
         }
         val ch = grp.liveChannels?.getOrNull(channelIndex) ?: return
+        channelAttempt++
         playingGroupIdx = groupIndex
         playingChannelIdx = channelIndex
         browseGroupIdx = groupIndex
@@ -181,6 +224,7 @@ fun LivePlayScreen(
         if (rawUrl.isNotEmpty()) {
             engine.playMedia(url = rawUrl, headers = buildLiveHeaders())
         } else {
+            engine.stop()
             engine.setErrorStatus("该频道暂无可用播放源")
         }
     }
@@ -216,12 +260,23 @@ fun LivePlayScreen(
         playChannel(playingGroupIdx, playingChannelIdx)
     }
 
+    // 先绑定再起播，旧页面退出时不得清掉新页面的回调或媒体。
+    DisposableEffect(playbackOwner) {
+        engine.bindPlayback(playbackOwner, onErrorRetry = {
+            val ch = currentChannel()
+            if (ch != null && ch.sourceNum > 1 && ch.sourceIndex < ch.sourceNum - 1) {
+                ch.nextSource()
+                playChannel(playingGroupIdx, playingChannelIdx)
+                true
+            } else {
+                false
+            }
+        })
+        onDispose { engine.unbindPlayback(playbackOwner) }
+    }
+
     // 初始化定位上次观看的直播频道并起播
     LaunchedEffect(allGroups) {
-        if (allGroups.isEmpty()) {
-            engine.setErrorStatus("当前订阅未配置直播源，请在设置中配置直播地址")
-            return@LaunchedEffect
-        }
         val lastGroup = HawkUtils.getLastLiveChannelGroup()
         val lastCh = HawkUtils.getLastLiveChannel()
         var initG = 0
@@ -237,30 +292,15 @@ fun LivePlayScreen(
         playChannel(initG, initC)
     }
 
-    // 报错或缓冲超时自动切下一备用源
-    DisposableEffect(Unit) {
-        engine.onErrorRetryCallback = { _, _ ->
-            val ch = currentChannel()
-            if (ch != null && ch.sourceNum > 1 && ch.sourceIndex < ch.sourceNum - 1) {
-                ch.nextSource()
-                playChannel(playingGroupIdx, playingChannelIdx)
-                true
-            } else {
-                false
-            }
-        }
-        onDispose {
-            if (Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0) != 1) {
-                engine.stop()
-            }
-        }
-    }
-
-    LaunchedEffect(uiState.isBuffering, playingGroupIdx, playingChannelIdx, timeoutIdx) {
+    // 同一频道切换备用线路也要重新计时。
+    LaunchedEffect(uiState.isBuffering, channelAttempt, timeoutIdx) {
         if (uiState.isBuffering) {
+            val attempt = channelAttempt
             val sec = TIMEOUT_SEC_OPTIONS.getOrElse(timeoutIdx) { 10 }
             delay(sec * 1000L)
-            if (engine.uiState.value.isBuffering && !engine.uiState.value.isPlaying) {
+            if (engine.ownsPlayback(playbackOwner) && attempt == channelAttempt &&
+                engine.uiState.value.isBuffering && !engine.uiState.value.isPlaying
+            ) {
                 val ch = currentChannel()
                 if (ch != null && ch.sourceNum > 1) {
                     Toast.makeText(context, "连接超时，自动切换备用源", Toast.LENGTH_SHORT).show()
@@ -300,7 +340,7 @@ fun LivePlayScreen(
 
     // 实时时钟与网速浮层
     LaunchedEffect(Unit) {
-        val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+        val sdf = SimpleDateFormat("HH:mm:ss", Locale.US)
         while (isActive) {
             clockText = sdf.format(Date())
             if (showNetSpeed) netSpeedText = engine.sampleNetSpeedText()
@@ -463,10 +503,16 @@ fun LivePlayScreen(
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
-                        val curEpg = epgItems.firstOrNull()?.title ?: "暂无当前节目预告"
+                        val time = clockText.take(5)
+                        val curEpg = epgItems.firstOrNull { entry ->
+                            val start = entry.start.take(5)
+                            val end = entry.end.take(5)
+                            time.isNotEmpty() && start.length == 5 && end.length == 5 && time >= start &&
+                                (time < end || end < start)
+                        }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "正在播出：$curEpg",
+                            text = curEpg?.let { "正在播出：${it.title}" } ?: "暂无当前节目信息",
                             color = Color(0xBBFFFFFF),
                             fontSize = 13.sp,
                             maxLines = 1,
@@ -481,7 +527,7 @@ fun LivePlayScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "左右键切源 · 菜单键设置",
+                            text = if (isMobile) "单击选台 · 双击设置" else "左右键切源 · 菜单键设置",
                             color = Color(0x88FFFFFF),
                             fontSize = 11.sp
                         )
@@ -624,12 +670,12 @@ fun LivePlayScreen(
                                         .padding(8.dp)
                                 ) {
                                     Text(
-                                        text = "${item.start ?: ""} - ${item.end ?: ""}",
+                                        text = "${item.start} - ${item.end}",
                                         color = Color(0xFFFFCA28),
                                         fontSize = 11.sp
                                     )
                                     Text(
-                                        text = item.title ?: "",
+                                        text = item.title,
                                         color = Color.White,
                                         fontSize = 12.sp,
                                         maxLines = 2,
@@ -653,6 +699,7 @@ fun LivePlayScreen(
                     .width(300.dp)
                     .fillMaxHeight()
                     .background(Color(0xEE12151F))
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp)
             ) {
                 Text("直播播放设置", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)

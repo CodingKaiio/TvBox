@@ -100,7 +100,8 @@ public class RemoteServer extends NanoHTTPD {
         AppEventBus.postServer(ServerEvent.SERVER_CONNECTION);
         if (!session.getUri().isEmpty()) {
             String fileName = session.getUri().trim();
-            if (fileName.indexOf('?') >= 0) {
+            // NanoHTTPD 已经分离查询串，解码后文件名中的 %3F 是路径本身的一部分。
+            if (!fileName.startsWith("/file/") && fileName.indexOf('?') >= 0) {
                 fileName = fileName.substring(0, fileName.indexOf('?'));
             }
             if (session.getMethod() == Method.GET) {
@@ -140,9 +141,11 @@ public class RemoteServer extends NanoHTTPD {
                 } else if (fileName.startsWith("/file/")) {
                     try {
                         String f = fileName.substring(6);
-                        String root = Environment.getExternalStorageDirectory().getAbsolutePath();
-                        String file = root + "/" + f;
-                        File localFile = new File(file);
+                        String root = Environment.getExternalStorageDirectory().getCanonicalPath();
+                        File localFile = new File(root, f).getCanonicalFile();
+                        if (!localFile.getPath().equals(root) && !localFile.getPath().startsWith(root + File.separator)) {
+                            return createPlainTextResponse(Response.Status.FORBIDDEN, "Invalid file path");
+                        }
                         if (localFile.exists()) {
                             if (localFile.isFile()) {
                                 return NanoHTTPD.newChunkedResponse(NanoHTTPD.Response.Status.OK, "application/octet-stream", new FileInputStream(localFile));
@@ -150,7 +153,7 @@ public class RemoteServer extends NanoHTTPD {
                                 return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, NanoHTTPD.MIME_PLAINTEXT, fileList(root, f));
                             }
                         } else {
-                            return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.INTERNAL_ERROR, NanoHTTPD.MIME_PLAINTEXT, "File " + file + " not found!");
+                            return createPlainTextResponse(Response.Status.NOT_FOUND, "File not found");
                         }
                     } catch (Throwable th) {
                         return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.INTERNAL_ERROR, NanoHTTPD.MIME_PLAINTEXT, th.getMessage());

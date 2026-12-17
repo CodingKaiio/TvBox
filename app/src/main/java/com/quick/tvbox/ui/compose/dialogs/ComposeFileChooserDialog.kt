@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +23,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,6 +37,8 @@ import androidx.compose.ui.unit.sp
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -46,6 +51,7 @@ fun ComposeFileChooserDialog(
     selectDirectoryOnly: Boolean,
     allowedExtensions: Set<String> = emptySet(),
     initialPath: String? = null,
+    restrictTo: File? = null,
     onSelected: (File) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -55,21 +61,23 @@ fun ComposeFileChooserDialog(
     }
     var currentDir by remember { mutableStateOf(if (rootDir.isDirectory) rootDir else rootDir.parentFile ?: rootDir) }
 
-    val entries = remember(currentDir, selectDirectoryOnly, allowedExtensions) {
-        val list = currentDir.listFiles()?.filter { f ->
-            if (f.name.startsWith(".")) return@filter false
-            if (f.isDirectory) true
-            else if (selectDirectoryOnly) false
-            else if (allowedExtensions.isEmpty()) true
-            else allowedExtensions.contains(f.extension.lowercase())
-        } ?: emptyList()
-        list.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
+    val parent = currentDir.parentFile?.takeIf { currentDir != restrictTo && it.canRead() }
+    val entries by produceState<List<File>?>(null, currentDir, selectDirectoryOnly, allowedExtensions) {
+        value = null
+        val dir = currentDir
+        value = withContext(Dispatchers.IO) {
+            dir.listFiles()?.filter { f ->
+                !f.name.startsWith(".") && (f.isDirectory || !selectDirectoryOnly &&
+                    (allowedExtensions.isEmpty() || f.extension.lowercase() in allowedExtensions))
+            }?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() })).orEmpty()
+        }
     }
 
     TvAdaptiveDialog(
         title = title,
         width = 620.dp,
-        onDismiss = onDismiss
+        onDismiss = { if (parent != null && restrictTo != null) currentDir = parent else onDismiss() },
+        dismissLabel = if (parent != null && restrictTo != null) "返回" else "关闭"
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -86,14 +94,12 @@ fun ComposeFileChooserDialog(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                if (currentDir.parentFile != null && currentDir.parentFile?.canRead() == true) {
+                if (parent != null) {
                     TvActionButton(
                         text = "上级目录",
                         icon = Icons.Default.ArrowUpward,
                         compact = true,
-                        onClick = {
-                            currentDir.parentFile?.let { currentDir = it }
-                        }
+                        onClick = { currentDir = parent }
                     )
                 }
                 if (selectDirectoryOnly) {
@@ -110,23 +116,29 @@ fun ComposeFileChooserDialog(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            val files = entries
             LazyColumn(
+                state = key(currentDir) { androidx.compose.foundation.lazy.rememberLazyListState() },
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(300.dp)
+                    .heightIn(max = 300.dp)
             ) {
-                if (entries.isEmpty()) {
+                if (files.isNullOrEmpty()) {
                     item(key = "_empty_") {
                         Text(
-                            text = "当前目录下没有匹配的文件或子目录",
+                            text = when {
+                                files == null -> "正在读取目录…"
+                                !currentDir.canRead() -> "无法读取此目录，请检查存储权限"
+                                else -> "当前目录下没有匹配的文件或子目录"
+                            },
                             color = Color(0x88FFFFFF),
                             fontSize = 13.sp,
                             modifier = Modifier.padding(16.dp)
                         )
                     }
                 } else {
-                    items(entries, key = { it.absolutePath }) { file ->
+                    items(files, key = { it.absolutePath }) { file ->
                         TvFocusableSurface(
                             onClick = {
                                 if (file.isDirectory) {

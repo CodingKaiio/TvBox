@@ -25,16 +25,12 @@ import java.security.NoSuchAlgorithmException;
 public class MD5 {
     private static final char hexDigits[] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
             'a', 'b', 'c', 'd', 'e', 'f'};
-    /**
-     * 消息摘要.
-     */
-    private static MessageDigest sDigest;
-
-    static {
+    // MessageDigest 有内部可变状态，下载、播放进度和爬虫不得共用一个实例。
+    private static MessageDigest digest() {
         try {
-            MD5.sDigest = MessageDigest.getInstance("MD5");
+            return MessageDigest.getInstance("MD5");
         } catch (NoSuchAlgorithmException e) {
-            Log.e("获取MD5信息摘要失败", e.getMessage());
+            throw new IllegalStateException(e);
         }
     }
 
@@ -58,8 +54,7 @@ public class MD5 {
 
     private static String encode(byte[] bytes) {
         try {
-            sDigest.update(bytes);
-            byte[] md = sDigest.digest();
+            byte[] md = digest().digest(bytes);
             int j = md.length;
             char str[] = new char[j * 2];
             int k = 0;
@@ -108,10 +103,7 @@ public class MD5 {
      * MD5加码 生成32位md5码
      */
     public static String string2MD5(String inStr) {
-        if (sDigest == null) {
-            Log.e("MD5", "MD5信息摘要初始化失败");
-            return null;
-        } else if (TextUtils.isEmpty(inStr)) {
+        if (TextUtils.isEmpty(inStr)) {
             Log.e("MD5", "参数strSource不能为空");
             return null;
         }
@@ -120,7 +112,8 @@ public class MD5 {
 
         for (int i = 0; i < charArray.length; i++)
             byteArray[i] = (byte) charArray[i];
-        byte[] md5Bytes = sDigest.digest(byteArray);
+        // 保持旧版缓存键的低字节编码，避免升级后丢失原来的播放进度。
+        byte[] md5Bytes = digest().digest(byteArray);
         StringBuilder hexValue = new StringBuilder();
         for (byte md5Byte : md5Bytes) {
             int val = ((int) md5Byte) & 0xff;
@@ -139,15 +132,12 @@ public class MD5 {
      * @return 加密后的字符串，不支持此类字符集合返回null
      */
     public static String encrypt(final String strSource) {
-        if (sDigest == null) {
-            Log.e("MD5", "MD5信息摘要初始化失败");
-            return null;
-        } else if (TextUtils.isEmpty(strSource)) {
+        if (TextUtils.isEmpty(strSource)) {
             Log.e("MD5", "参数strSource不能为空");
             return null;
         }
         try {
-            byte[] md5Bytes = sDigest.digest(strSource
+            byte[] md5Bytes = digest().digest(strSource
                     .getBytes("utf-8"));
             byte[] encryptBytes = Base64.encode(md5Bytes, Base64.DEFAULT);
             String strEncrypt = new String(encryptBytes, "utf-8");

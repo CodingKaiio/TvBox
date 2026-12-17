@@ -10,6 +10,7 @@ import android.text.TextUtils;
 
 import com.quick.tvbox.R;
 import com.quick.tvbox.api.ApiConfig;
+import com.quick.tvbox.api.ClanAddress;
 import com.quick.tvbox.base.App;
 import com.quick.tvbox.bean.MovieSort;
 import com.quick.tvbox.bean.SourceBean;
@@ -252,6 +253,14 @@ public class DefaultConfig {
     public static String checkReplaceProxy(String urlOri) {
         if (urlOri.startsWith("proxy://"))
             return urlOri.replace("proxy://", ControlManager.get().getAddress(true) + "proxy?");
+        if (ClanAddress.isClan(urlOri)) {
+            try {
+                return new ClanAddress(urlOri, ControlManager.get().getAddress(true)).getUrl();
+            } catch (Exception ignored) {
+                // 爬虫返回的残缺地址交给调用方处理，不让播放器或图片加载器崩溃。
+                return urlOri;
+            }
+        }
         return urlOri;
     }
 

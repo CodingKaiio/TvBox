@@ -50,7 +50,7 @@ public class ControlManager {
     }
 
     public void startServer() {
-        if (mServer != null) {
+        if (mServer != null && mServer.isStarting()) {
             return;
         }
         do {

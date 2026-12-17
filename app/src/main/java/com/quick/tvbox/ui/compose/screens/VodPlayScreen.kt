@@ -1,6 +1,7 @@
 package com.quick.tvbox.ui.compose.screens
 
 import android.app.Activity
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -12,22 +13,142 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import com.orhanobut.hawk.Hawk
 import com.quick.tvbox.MainActivity
 import com.quick.tvbox.bean.ParseBean
-import com.quick.tvbox.cache.CacheManager
+import com.quick.tvbox.bean.VodInfo
 import com.quick.tvbox.cache.RoomDataManger
 import com.quick.tvbox.player.compose.FullscreenVodPlayerContainer
 import com.quick.tvbox.player.engine.ExoPlayerEngine
 import com.quick.tvbox.player.engine.PlayUrlResolver
+import com.quick.tvbox.player.engine.ResolvedPlayMedia
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.MD5
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+/** 小窗与独立点播共享相同的请求生命周期；解析中的选集不持有可写进度。 */
+internal class VodPlaybackSession(
+    private val engine: ExoPlayerEngine,
+    private val activity: Activity?,
+    private val introSeconds: () -> Int
+) {
+    var showParseSelector by mutableStateOf(false)
+        private set
+    var currentParse by mutableStateOf<ParseBean?>(null)
+        private set
+    var externalSubtitleUrl by mutableStateOf("")
+    var subtitleCacheKey by mutableStateOf("")
+        private set
+    private var playingVod: VodInfo? = null
+
+    private val resolver = PlayUrlResolver(
+        hostActivityProvider = { activity },
+        onStatus = { tip, isError ->
+            if (engine.ownsPlayback(this)) {
+                if (isError) engine.setErrorStatus(tip) else engine.setResolvingStatus(tip)
+            }
+        },
+        onResolved = ::onResolved
+    )
+
+    fun bind(outroSeconds: () -> Int, onCompletion: () -> Unit) {
+        engine.bindPlayback(
+            owner = this,
+            onReplaced = { resolver.cancelPending(stopP2P = true) },
+            onErrorRetry = {
+                resolver.tryNextQueuedVideo {
+                    engine.stop()
+                    engine.setResolvingStatus("正在尝试备用地址...")
+                }
+            },
+            outroSeconds = {
+                val info = playingVod
+                // 直链和最后一集没有下一集，不在片尾反复触发切集或提前退出全屏。
+                if (info == null) 0 else {
+                    val next = info.getplayIndex() + if (info.reverseSort) -1 else 1
+                    val list = info.seriesMap?.get(info.playFlag).orEmpty()
+                    if (next in list.indices) outroSeconds() else 0
+                }
+            },
+            onCompletion = onCompletion
+        )
+    }
+
+    private fun onResolved(media: ResolvedPlayMedia) {
+        if (!engine.ownsPlayback(this)) return
+        showParseSelector = media.showParseSelector
+        currentParse = media.currentParse
+        if (media.subtitleUrl.isNotEmpty()) externalSubtitleUrl = media.subtitleUrl
+        val playerType = Hawk.get(HawkConfig.PLAY_TYPE, 2)
+        if (playerType >= 10 && activity != null) {
+            engine.stop()
+            val launched = PlayUrlResolver.launchExternalPlayer(
+                activity, playerType, media.url, engine.uiState.value.title, externalSubtitleUrl, media.headers
+            )
+            if (!launched) engine.setErrorStatus("无法启动外部播放器")
+        } else {
+            engine.playResolved(this, media, introSeconds()) {
+                (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false ||
+                    Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0) == 1
+            }
+        }
+    }
+
+    fun playEpisode(sourceKey: String, info: VodInfo, flag: String, index: Int, resetProgress: Boolean) {
+        if (!engine.ownsPlayback(this)) return
+        val ep = info.seriesMap?.get(flag)?.getOrNull(index) ?: return
+        val url = ep.url.orEmpty()
+        // 离线列表会因下载、删除而重排；本地媒体按文件本身续播，不复用列表下标。
+        val local = sourceKey.isEmpty() && url.isNotBlank()
+        val key = if (local) "local_${Uri.encode(url)}" else "$sourceKey${info.id}$flag$index"
+        engine.stop()
+        if (resetProgress) engine.clearProgress(key)
+        playingVod = info
+        showParseSelector = false
+        currentParse = null
+        externalSubtitleUrl = ""
+        subtitleCacheKey = if (local) "$key-subt" else "$sourceKey-${info.id}-$flag-$index-${ep.name}-subt"
+        val name = ep.name ?: "第${index + 1}集"
+        engine.setResolvingStatus("正在解析 $name...", "${info.name} : $name")
+        resolver.resolveVodEpisode(sourceKey, flag, url, key, subtitleCacheKey)
+    }
+
+    fun playDirect(url: String, title: String?, headers: Map<String, String>?, subtitle: String, resetProgress: Boolean = false) {
+        if (!engine.ownsPlayback(this)) return
+        val key = "direct_" + MD5.string2MD5(url)
+        engine.stop()
+        if (resetProgress) engine.clearProgress(key)
+        externalSubtitleUrl = subtitle
+        engine.setResolvingStatus("正在连接媒体流...", title ?: url.substringAfterLast('/'))
+        resolver.resolveDirectUrl(url, headers, subtitle, key)
+    }
+
+    fun switchParse(parse: ParseBean) {
+        if (!engine.ownsPlayback(this) || !showParseSelector) return
+        engine.stop()
+        resolver.switchParseBean(parse)
+    }
+
+    fun stop() {
+        if (!engine.ownsPlayback(this)) return
+        engine.stop()
+        resolver.cancelPending(stopP2P = true)
+        playingVod = null
+        showParseSelector = false
+        currentParse = null
+        externalSubtitleUrl = ""
+        subtitleCacheKey = ""
+    }
+
+    fun release() {
+        resolver.release(stopP2P = engine.unbindPlayback(this))
+    }
+}
 
 /**
  * 独立全屏点播播放页（用于关闭「窗口预览」时的选集播放、远程直链推送播放、网盘音视频播放）：
@@ -49,12 +170,6 @@ fun VodPlayScreen(
     val directHeaders = remember { NavSessionStore.directPlayHeaders }
     val directSubtitle = remember { NavSessionStore.directPlaySubtitle }
 
-    var showParseSelector by remember { mutableStateOf(false) }
-    var currentParseBean by remember { mutableStateOf<ParseBean?>(null) }
-    var externalSubtitleUrl by remember { mutableStateOf(directSubtitle.orEmpty()) }
-    var currentSubtitleCacheKey by remember { mutableStateOf("") }
-    var currentProgressKey by remember { mutableStateOf("") }
-
     var skipIntroSec by remember {
         val st = try { JSONObject(sessionVod?.playerCfg.orEmpty()).optInt("st", 0) } catch (_: Throwable) { 0 }
         mutableIntStateOf(st)
@@ -64,43 +179,7 @@ fun VodPlayScreen(
         mutableIntStateOf(et)
     }
 
-    val resolver = remember {
-        PlayUrlResolver(
-            hostActivityProvider = { activity },
-            onStatus = { tip, isErr ->
-                if (isErr) engine.setErrorStatus(tip) else engine.setResolvingStatus(tip)
-            },
-            onResolved = { media ->
-                showParseSelector = media.showParseSelector
-                currentParseBean = media.currentParse
-                if (media.subtitleUrl.isNotEmpty()) externalSubtitleUrl = media.subtitleUrl
-                engine.setDanmaku(media.danmakuUrl)
-
-                val savedPos = if (currentProgressKey.isNotEmpty()) {
-                    (CacheManager.getCache(MD5.string2MD5(currentProgressKey)) as? Long) ?: 0L
-                } else 0L
-                val startPos = maxOf(savedPos, skipIntroSec * 1000L)
-
-                val preferredPlayType = Hawk.get(HawkConfig.PLAY_TYPE, 2)
-                if (preferredPlayType >= 10 && activity != null) {
-                    PlayUrlResolver.launchExternalPlayer(
-                        activity = activity,
-                        playerType = preferredPlayType,
-                        url = media.url,
-                        title = engine.uiState.value.title,
-                        subtitleUrl = externalSubtitleUrl,
-                        headers = media.headers
-                    )
-                } else {
-                    engine.playMedia(
-                        url = media.url,
-                        headers = media.headers,
-                        startPositionMs = startPos
-                    )
-                }
-            }
-        )
-    }
+    val playback = remember(engine, activity) { VodPlaybackSession(engine, activity) { skipIntroSec } }
 
     fun playCurrentSessionEpisode(resetProgress: Boolean = false) {
         val info = sessionVod ?: return
@@ -117,23 +196,7 @@ fun VodPlayScreen(
             }
         }
 
-        val pKey = "$sessionSourceKey${info.id}$flag$globalIdx"
-        val sKey = "$sessionSourceKey-${info.id}-$flag-$globalIdx-${ep.name}-subt"
-        currentProgressKey = pKey
-        currentSubtitleCacheKey = sKey
-        if (resetProgress) {
-            CacheManager.delete(MD5.string2MD5(pKey), 0L)
-        }
-        val title = "${info.name} : ${ep.name ?: ""}"
-        engine.setTitle(title)
-        engine.setResolvingStatus("正在解析 ${ep.name ?: ""}...", title)
-        resolver.resolveVodEpisode(
-            sourceKey = sessionSourceKey,
-            playFlag = flag,
-            episodeUrl = ep.url.orEmpty(),
-            progressKey = pKey,
-            subtitleCacheKey = sKey
-        )
+        playback.playEpisode(sessionSourceKey, info, flag, globalIdx, resetProgress)
     }
 
     fun stepEpisode(delta: Int) {
@@ -158,57 +221,30 @@ fun VodPlayScreen(
         }
     }
 
-    DisposableEffect(resolver) {
-        engine.onErrorRetryCallback = { _, _ -> resolver.tryNextQueuedVideo() }
-        engine.onCompletionCallback = {
+    DisposableEffect(playback) {
+        playback.bind(outroSeconds = { skipOutroSec }) {
             if (sessionVod != null) {
                 stepEpisode(if (sessionVod.reverseSort) -1 else 1)
             }
         }
-        onDispose {
-            resolver.release()
-            if (Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0) != 1) {
-                engine.stop()
-            }
-        }
+        onDispose { playback.release() }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(playback) {
         if (!directUrl.isNullOrEmpty()) {
-            val pKey = "direct_" + MD5.string2MD5(directUrl)
-            currentProgressKey = pKey
-            val title = directTitle ?: directUrl.substringAfterLast('/')
-            engine.setTitle(title)
-            engine.setResolvingStatus("正在连接媒体流...", title)
-            resolver.resolveDirectUrl(
-                rawUrl = directUrl,
-                headers = directHeaders,
-                subtitleUrl = directSubtitle.orEmpty()
-            )
+            playback.playDirect(directUrl, directTitle, directHeaders, directSubtitle.orEmpty())
         } else if (sessionVod != null) {
             playCurrentSessionEpisode()
-        }
-    }
-
-    LaunchedEffect(currentProgressKey) {
-        if (currentProgressKey.isEmpty()) return@LaunchedEffect
-        while (isActive) {
-            delay(3000L)
-            val pos = engine.getCurrentPosition()
-            val dur = engine.getDuration()
-            if (pos > 2000L && dur > 5000L) {
-                CacheManager.save(MD5.string2MD5(currentProgressKey), pos)
-            }
         }
     }
 
     FullscreenVodPlayerContainer(
         engine = engine,
         vodInfo = sessionVod,
-        showParseSelector = showParseSelector,
-        currentParse = currentParseBean,
-        externalSubtitlePath = externalSubtitleUrl,
-        subtitleCacheKey = currentSubtitleCacheKey,
+        showParseSelector = playback.showParseSelector,
+        currentParse = playback.currentParse,
+        externalSubtitlePath = playback.externalSubtitleUrl,
+        subtitleCacheKey = playback.subtitleCacheKey,
         skipIntroSec = skipIntroSec,
         skipOutroSec = skipOutroSec,
         isEmbeddedInDetail = false,
@@ -225,14 +261,13 @@ fun VodPlayScreen(
         onPlayPrev = { stepEpisode(if (sessionVod?.reverseSort == true) 1 else -1) },
         onReplay = {
             if (!directUrl.isNullOrEmpty()) {
-                CacheManager.delete(MD5.string2MD5(currentProgressKey), 0L)
-                resolver.resolveDirectUrl(directUrl, directHeaders, externalSubtitleUrl)
+                playback.playDirect(directUrl, directTitle, directHeaders, playback.externalSubtitleUrl, resetProgress = true)
             } else {
                 playCurrentSessionEpisode(resetProgress = true)
             }
         },
-        onSwitchParse = { pb -> resolver.switchParseBean(pb) },
-        onExternalSubtitleSelected = { path -> externalSubtitleUrl = path },
+        onSwitchParse = playback::switchParse,
+        onExternalSubtitleSelected = { path -> playback.externalSubtitleUrl = path },
         onUpdateSkipConfig = { intro, outro ->
             skipIntroSec = intro
             skipOutroSec = outro

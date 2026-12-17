@@ -1,0 +1,83 @@
+package com.quick.tvbox.download
+
+import okhttp3.Response
+import java.io.File
+
+private const val PROBE_BYTES = 1024L
+private const val MAX_PLAYLIST_BYTES = 4L * 1024 * 1024
+private val contentRange = Regex("""bytes\s+(\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
+private val unsatisfiedRange = Regex("""bytes\s+\*/(\d+)""", RegexOption.IGNORE_CASE)
+private val playlistUri = Regex("""URI="([^"]+)"""")
+
+/** 即使服务器忽略 Range 并返回整部视频，也只预读前缀。206 只能辅助识别，不能复用为完整索引。 */
+internal fun Response.isPlaylistProbe(): Boolean {
+    if (header("Content-Type").orEmpty().contains("mpegurl", ignoreCase = true)) return true
+    return peekBody(PROBE_BYTES).string().trimStart().startsWith("#EXTM3U")
+}
+
+internal fun Response.readPlaylist(): String {
+    val total = validatedTransferSize() ?: error("M3U8 响应不完整 (HTTP ${code()})")
+    check(total <= MAX_PLAYLIST_BYTES) { "M3U8 索引过大" }
+    // 无 Content-Length 或透明解压后也必须设上限，超限直接报错，不能截断后生成离线索引。
+    val snapshot = peekBody(MAX_PLAYLIST_BYTES + 1)
+    val bytes = snapshot.contentLength()
+    check(bytes <= MAX_PLAYLIST_BYTES) { "M3U8 索引过大" }
+    check(total < 0 || bytes == total) { "M3U8 索引不完整" }
+    return snapshot.string().also {
+        check(it.trimStart().startsWith("#EXTM3U")) { "无效的 M3U8 索引内容" }
+    }
+}
+
+/** 返回这次请求结束后应有的文件总长；-1 仅表示完整 200 的长度未知，null 表示不能安全转正。 */
+internal fun Response.validatedTransferSize(offset: Long = 0, knownTotal: Long = -1): Long? {
+    val range = header("Content-Range")?.trim().orEmpty()
+    val length = body()?.contentLength() ?: -1L
+    return when (code()) {
+        // 服务端忽略 Range，调用方必须清空旧内容，从头写入。
+        200 -> length.takeIf { range.isEmpty() && it != 0L }
+        206 -> {
+            val match = contentRange.matchEntire(range) ?: return null
+            val start = match.groupValues[1].toLongOrNull() ?: return null
+            val end = match.groupValues[2].toLongOrNull() ?: return null
+            val total = match.groupValues[3].toLongOrNull() ?: return null
+            total.takeIf {
+                start == offset && start < total && end == total - 1 &&
+                    (length == -1L || length == total - start) &&
+                    (offset == 0L || knownTotal <= 0 || total == knownTotal)
+            }
+        }
+        416 -> {
+            val total = unsatisfiedRange.matchEntire(range)?.groupValues?.get(1)?.toLongOrNull()
+            total?.takeIf { offset > 0 && it == offset && (knownTotal <= 0 || it == knownTotal) }
+        }
+        else -> null
+    }
+}
+
+/** 临时文件与目标始终同目录。重命名失败不能用半份拷贝覆盖目标，更不能把它当成完整分片复用。 */
+internal fun File.publishDownload(target: File, expectedBytes: Long) {
+    check(isFile && expectedBytes > 0 && length() == expectedBytes) { "下载文件长度不符" }
+    check(renameTo(target) && target.isFile && target.length() == expectedBytes) {
+        "保存下载文件失败，请检查存储空间"
+    }
+}
+
+/** 本地索引还在不代表缓存可用；只对用户点选的那一集逐行核实分片、密钥和初始化文件。 */
+internal fun File.hasPlaylistFiles(expectedSegments: Int): Boolean = useLines { lines ->
+    var segments = 0
+    var header = false
+    var end = false
+    val complete = lines.all { line ->
+        val name = when {
+            line == "#EXTM3U" -> { header = true; return@all true }
+            line == "#EXT-X-ENDLIST" -> { end = true; return@all true }
+            line.startsWith("#EXT-X-KEY:") || line.startsWith("#EXT-X-MAP:") ->
+                playlistUri.find(line)?.groupValues?.get(1) ?: return@all line.contains("METHOD=NONE")
+            line.isBlank() || line.startsWith('#') -> return@all true
+            else -> { segments++; line }
+        }
+        val file = File(parentFile, name)
+        '/' !in name && file.isFile && file.length() > 0L
+    }
+    complete && header && end && segments > 0 && segments == expectedSegments
+}

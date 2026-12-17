@@ -81,24 +81,23 @@ let current_parent = '';
 let current_remote = '';
 let current_file = '';
 
+function clanPath(path) {
+    return path.split('/').map(encodeURIComponent).join('/');
+}
+
 function selectFile(path, canDel) {
     current_file = path;
     if (canDel)
         $("#delFileBtn").show();
     else
         $("#delFileBtn").hide();
-    // $("#fileUrl0")[0].value = current_remote.replace('clan://', 'http://') + 'file/' + current_file;
-    $("#fileUrl1")[0].value = "clan://localhost/" + current_file;
-    $("#fileUrl2")[0].value = current_remote + current_file;
+    $("#fileUrl1")[0].value = "clan://localhost/" + clanPath(path);
+    $("#fileUrl2")[0].value = current_remote + clanPath(path);
     $("#fileInfoDialog").show();
 }
 
 function fileToApi(type) {
-    if (type === 1) {
-        doAction('api', { url: "clan://localhost/" + current_file });
-    } else {
-        doAction('api', { url: current_remote + current_file });
-    }
+    doAction('api', { url: (type === 1 ? "clan://localhost/" : current_remote) + clanPath(current_file) });
 }
 
 function hideFileInfo() {
@@ -107,7 +106,7 @@ function hideFileInfo() {
 
 function listFile(path) {
     $('#loadingToast').show();
-    $.get('/file/' + path, function (res) {
+    $.get('/file/' + clanPath(path), function (res) {
         let info = JSON.parse(res);
         let parent = info.parent;
         let canDel = info.del === 1;

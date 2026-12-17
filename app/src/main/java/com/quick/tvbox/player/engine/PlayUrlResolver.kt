@@ -76,7 +76,8 @@ data class ResolvedPlayMedia(
     val danmakuUrl: String = "",
     val segmentedUrls: List<String> = emptyList(),
     val showParseSelector: Boolean = false,
-    val currentParse: ParseBean? = null
+    val currentParse: ParseBean? = null,
+    val progressKey: String = ""
 )
 
 /**
@@ -91,6 +92,7 @@ data class ResolvedPlayMedia(
  */
 class PlayUrlResolver(
     private val hostActivityProvider: () -> Activity?,
+    private val forDownload: Boolean = false,
     private val onStatus: (tip: String, isError: Boolean) -> Unit,
     private val onResolved: (ResolvedPlayMedia) -> Unit
 ) {
@@ -98,6 +100,9 @@ class PlayUrlResolver(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeJob: Job? = null
+    // 取消协程并不能取消 Thunder、XWalk 或 WebView 的异步回调；每次解析独立标识。
+    @Volatile private var requestToken = Any()
+    private var currentProgressKey: String = ""
 
     private var sysWebView: WebView? = null
     private var xwalkWebView: XWalkView? = null
@@ -120,10 +125,8 @@ class PlayUrlResolver(
     private var segmentedUrls: List<String> = emptyList()
 
     private val sniffTimeoutRunnable = Runnable {
-        stopWebView(destroy = false)
-        if (!tryNextQueuedVideo()) {
-            onStatus("视频嗅探超时，请尝试切换解析接口或线路", true)
-        }
+        cancelPending()
+        onStatus("视频嗅探超时，请尝试切换解析接口或线路", true)
     }
 
     /**
@@ -132,9 +135,14 @@ class PlayUrlResolver(
     fun resolveDirectUrl(
         rawUrl: String,
         headers: Map<String, String>? = null,
-        subtitleUrl: String = ""
+        subtitleUrl: String = "",
+        progressKey: String = ""
     ) {
         cancelPending(stopP2P = true)
+        currentProgressKey = progressKey
+        currentWebUrl = ""
+        currentSourceBean = null
+        segmentedUrls = emptyList()
         currentSubtitleUrl = subtitleUrl
         currentSubtitleCacheKey = ""
         currentDanmakuUrl = ""
@@ -146,6 +154,7 @@ class PlayUrlResolver(
             onStatus("播放地址为空", true)
             return
         }
+        if (rejectOfflineP2P(url)) return
         if (url.startsWith("tvbox-xg:") && url.length > 9) {
             val p2pUrl = Jianpian.JPUrlDec(url.substring(9))
             purifyAndEmit(p2pUrl, emptyMap())
@@ -168,6 +177,8 @@ class PlayUrlResolver(
         subtitleCacheKey: String
     ) {
         cancelPending(stopP2P = true)
+        currentProgressKey = progressKey
+        currentWebUrl = ""
         currentSourceBean = ApiConfig.get().getSource(sourceKey)
         currentParseFlag = playFlag
         currentSubtitleUrl = ""
@@ -179,6 +190,7 @@ class PlayUrlResolver(
 
         onStatus("正在获取播放信息...", false)
 
+        if (rejectOfflineP2P(episodeUrl)) return
         if (episodeUrl.startsWith("tvbox-xg:") && episodeUrl.length > 9) {
             val decUrl = Jianpian.JPUrlDec(episodeUrl.substring(9))
             purifyAndEmit(decUrl, emptyMap())
@@ -195,10 +207,11 @@ class PlayUrlResolver(
             return
         }
 
+        val token = requestToken
         activeJob = scope.launch {
             val info = withContext(Dispatchers.IO) {
                 withTimeoutOrNull(18_000L) {
-                    fetchPlayerContentJson(source, playFlag, episodeUrl, progressKey, subtitleCacheKey)
+                    fetchPlayerContentJson(source, playFlag, episodeUrl, progressKey, subtitleCacheKey, token)
                 }
             }
             if (info == null) {
@@ -223,17 +236,30 @@ class PlayUrlResolver(
     /**
      * 播放器报错时尝试消费嗅探阶段捕获的备用直链
      */
-    fun tryNextQueuedVideo(): Boolean {
+    fun tryNextQueuedVideo(beforeRetry: () -> Unit): Boolean {
         val nextUrl = foundVideoQueue.poll() ?: return false
         val hdrs = foundVideoHeaders[nextUrl] ?: emptyMap()
+        beforeRetry()
         purifyAndEmit(nextUrl, hdrs)
         return true
     }
 
+    private fun rejectOfflineP2P(url: String): Boolean {
+        if (!forDownload || (!url.startsWith("tvbox-xg:") && !Thunder.isSupportUrl(url))) return false
+        onStatus("该线路仅支持在线播放，请换一条线路缓存", true)
+        return true
+    }
+
     private fun tryThunderPlay(url: String): Boolean {
+        if (forDownload) return false
+        val token = requestToken
         return Thunder.play(url, object : Thunder.ThunderCallback {
+            private var finished = false
+
             override fun status(code: Int, info: String?) {
                 mainHandler.post {
+                    if (token !== requestToken || finished) return@post
+                    if (code < 0) finished = true
                     onStatus(info ?: "正在解析磁力资源...", code < 0)
                 }
             }
@@ -243,6 +269,8 @@ class PlayUrlResolver(
             override fun play(realUrl: String?) {
                 if (!realUrl.isNullOrEmpty()) {
                     mainHandler.post {
+                        if (token !== requestToken || finished) return@post
+                        finished = true
                         purifyAndEmit(realUrl, emptyMap())
                     }
                 }
@@ -255,7 +283,8 @@ class PlayUrlResolver(
         playFlag: String,
         url: String,
         progressKey: String,
-        subtitleKey: String
+        subtitleKey: String,
+        requestTag: Any
     ): JSONObject? {
         return try {
             val type = sourceBean.type
@@ -278,7 +307,7 @@ class PlayUrlResolver(
                     val resp = OkGo.get<String>(sourceBean.api)
                         .params("play", url)
                         .params("flag", playFlag)
-                        .tag("play")
+                        .tag(requestTag)
                         .execute()
                     val body = resp.body()?.string().orEmpty()
                     JSONObject(body)
@@ -365,6 +394,7 @@ class PlayUrlResolver(
                 }
             }
 
+            if (rejectOfflineP2P(rawUrl)) return
             if (rawUrl.startsWith("tvbox-xg:") && rawUrl.length > 9) {
                 purifyAndEmit(Jianpian.JPUrlDec(rawUrl.substring(9)), headers)
                 return
@@ -418,6 +448,9 @@ class PlayUrlResolver(
 
     private fun executeParseBean(pb: ParseBean) {
         resetSniffQueue()
+        val token = requestToken
+        val webUrl = currentWebUrl
+        val parseFlag = currentParseFlag
         when (pb.type) {
             0 -> {
                 onStatus("正在嗅探播放地址...", false)
@@ -456,12 +489,12 @@ class PlayUrlResolver(
                                 }
                             }
                             val encoded = try {
-                                URLEncoder.encode(currentWebUrl, "UTF-8")
+                                URLEncoder.encode(webUrl, "UTF-8")
                             } catch (_: Exception) {
-                                currentWebUrl
+                                webUrl
                             }
                             val resp = OkGo.get<String>((pb.url ?: "") + encoded)
-                                .tag("json_jx")
+                                .tag(token)
                                 .headers(reqHeaders)
                                 .execute()
                             val jsonStr = resp.body()?.string().orEmpty()
@@ -485,7 +518,7 @@ class PlayUrlResolver(
                         ApiConfig.get().parseBeanList.forEach { p ->
                             if (p.type == 1) jxs[p.name] = p.mixUrl()
                         }
-                        ApiConfig.get().jsonExt(pb.url, jxs, currentWebUrl)
+                        ApiConfig.get().jsonExt(pb.url, jxs, webUrl)
                     }
                     handleJsonExtResult(rs)
                 }
@@ -504,7 +537,7 @@ class PlayUrlResolver(
                             map["ext"] = p.ext ?: ""
                             jxs[p.name] = map
                         }
-                        ApiConfig.get().jsonExtMix(currentParseFlag + "111", pb.url, extendName, jxs, currentWebUrl)
+                        ApiConfig.get().jsonExtMix(parseFlag + "111", pb.url, extendName, jxs, webUrl)
                     }
                     handleJsonExtResult(rs)
                 }
@@ -576,6 +609,12 @@ class PlayUrlResolver(
             emitResolved(finalUrl, headers)
             return
         }
+        // 离线引擎自己读取、净化并本地化 HLS。不能把不同任务指向同一个 /m3u8 或覆盖正在播放的 DASH。
+        if (forDownload) {
+            if (finalUrl.startsWith("data:application/dash+xml;base64,")) onStatus("DASH 清单不支持离线缓存", true)
+            else emitResolved(finalUrl, headers)
+            return
+        }
         if (finalUrl.startsWith("data:application/dash+xml;base64,")) {
             val base64Mpd = finalUrl.substringAfter("base64,", "")
             App.getInstance().dashData = base64Mpd
@@ -590,21 +629,25 @@ class PlayUrlResolver(
             return
         }
 
+        val token = requestToken
         activeJob = scope.launch {
-            val purifiedUrl = withContext(Dispatchers.IO) {
-                tryPurifyM3u8(finalUrl, headers)
+            val (url, playlist) = withContext(Dispatchers.IO) {
+                tryPurifyM3u8(finalUrl, headers, token)
             }
-            emitResolved(purifiedUrl ?: finalUrl, headers)
+            // 被取消的 IO 可能迟到；仅在仍有效的主线程协程中更新本地代理的全局内容。
+            if (token !== requestToken) return@launch
+            if (playlist != null) RemoteServer.m3u8Content = playlist
+            emitResolved(url, headers)
         }
     }
 
-    private fun tryPurifyM3u8(url: String, headers: Map<String, String>): String? {
+    private fun tryPurifyM3u8(url: String, headers: Map<String, String>, requestTag: Any): Pair<String, String?> {
         return try {
             val reqHeaders = HttpHeaders()
             headers.forEach { (k, v) -> reqHeaders.put(k, v.trim()) }
-            val resp1 = OkGo.get<String>(url).tag("m3u8-1").headers(reqHeaders).execute()
+            val resp1 = OkGo.get<String>(url).tag(requestTag).headers(reqHeaders).execute()
             val content1 = resp1.body()?.string().orEmpty()
-            if (!content1.startsWith("#EXTM3U")) return url
+            if (!content1.startsWith("#EXTM3U")) return url to null
 
             val lines = content1.split(Regex("\r?\n"), limit = 12)
             var forwardUrl = ""
@@ -629,29 +672,20 @@ class PlayUrlResolver(
                 }
             }
 
-            if (forwardUrl.isEmpty()) {
-                val base = url.substring(0, url.lastIndexOf('/') + 1)
-                val purified = M3U8.purify(base, content1)
-                return if (purified != null) {
-                    RemoteServer.m3u8Content = purified
-                    "http://127.0.0.1:${RemoteServer.serverPort}/m3u8"
-                } else {
-                    url
-                }
+            val target = forwardUrl.ifEmpty { url }
+            val content = if (forwardUrl.isEmpty()) content1 else {
+                val resp2 = OkGo.get<String>(forwardUrl).tag(requestTag).headers(reqHeaders).execute()
+                resp2.body()?.string().orEmpty()
+            }
+            val base = target.substring(0, target.lastIndexOf('/') + 1)
+            val purified = M3U8.purify(base, content)
+            if (purified != null) {
+                "http://127.0.0.1:${RemoteServer.serverPort}/m3u8" to purified
             } else {
-                val resp2 = OkGo.get<String>(forwardUrl).tag("m3u8-2").headers(reqHeaders).execute()
-                val content2 = resp2.body()?.string().orEmpty()
-                val base2 = forwardUrl.substring(0, forwardUrl.lastIndexOf('/') + 1)
-                val purified2 = M3U8.purify(base2, content2)
-                return if (purified2 != null) {
-                    RemoteServer.m3u8Content = purified2
-                    "http://127.0.0.1:${RemoteServer.serverPort}/m3u8"
-                } else {
-                    forwardUrl
-                }
+                target to null
             }
         } catch (_: Throwable) {
-            url
+            url to null
         }
     }
 
@@ -667,7 +701,8 @@ class PlayUrlResolver(
                 danmakuUrl = currentDanmakuUrl,
                 segmentedUrls = segmentedUrls,
                 showParseSelector = currentShowParseSelector,
-                currentParse = activeParseBean
+                currentParse = activeParseBean,
+                progressKey = currentProgressKey
             )
         )
     }
@@ -680,6 +715,7 @@ class PlayUrlResolver(
     }
 
     private fun startWebViewSniff(targetUrl: String) {
+        val token = requestToken
         mainHandler.removeCallbacks(sniffTimeoutRunnable)
         mainHandler.postDelayed(sniffTimeoutRunnable, 20_000L)
 
@@ -690,21 +726,17 @@ class PlayUrlResolver(
         if (sysWebView == null && xwalkWebView == null) {
             if (!useSysWebView && activity != null) {
                 XWalkUtils.tryUseXWalk(ctx, object : XWalkUtils.XWalkState {
-                    override fun success() {
-                        val forceSys = !(currentSourceBean?.clickSelector.isNullOrEmpty())
-                        ensureWebViewInitialized(activity, forceSys)
-                        loadSniffUrl(targetUrl)
+                    private fun load(useSystem: Boolean) {
+                        mainHandler.post {
+                            if (token !== requestToken) return@post
+                            ensureWebViewInitialized(activity, useSystem || !currentSourceBean?.clickSelector.isNullOrEmpty())
+                            loadSniffUrl(targetUrl)
+                        }
                     }
 
-                    override fun fail() {
-                        ensureWebViewInitialized(activity, true)
-                        loadSniffUrl(targetUrl)
-                    }
-
-                    override fun ignore() {
-                        ensureWebViewInitialized(activity, true)
-                        loadSniffUrl(targetUrl)
-                    }
+                    override fun success() = load(false)
+                    override fun fail() = load(true)
+                    override fun ignore() = load(true)
                 })
                 return
             } else {
@@ -716,6 +748,7 @@ class PlayUrlResolver(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun ensureWebViewInitialized(activity: Activity?, useSystem: Boolean) {
+        val token = requestToken
         val ctx = activity ?: App.getInstance()
         val lp = if (Hawk.get(HawkConfig.DEBUG_OPEN, false)) {
             ViewGroup.LayoutParams(800, 400)
@@ -778,15 +811,12 @@ class PlayUrlResolver(
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    if (token !== requestToken || url == "about:blank" || foundCount.get() != 0) return
                     val clickJs = currentSourceBean?.clickSelector.orEmpty()
                     if (clickJs.isNotEmpty()) {
                         view?.loadUrl("javascript:$clickJs")
                     }
-                    if (foundCount.get() == 0) {
-                        mainHandler.post {
-                            onStatus("网页加载完成，正在嗅探视频流...", false)
-                        }
-                    }
+                    onStatus("网页加载完成，正在嗅探视频流...", false)
                 }
 
                 override fun shouldInterceptRequest(
@@ -803,7 +833,7 @@ class PlayUrlResolver(
                             webHeaders[k] = v
                         }
                     }
-                    return interceptSniffedResource(reqUrl, webHeaders)
+                    return interceptSniffedResource(token, reqUrl, webHeaders)
                 }
             }
             sysWebView = wv
@@ -850,7 +880,7 @@ class PlayUrlResolver(
                             webHeaders[k] = v
                         }
                     }
-                    val res = interceptSniffedResource(reqUrl, webHeaders)
+                    val res = interceptSniffedResource(token, reqUrl, webHeaders)
                     return if (res != null) createXWalkWebResourceResponse(res.mimeType, res.encoding, res.data) else null
                 }
             })
@@ -859,7 +889,9 @@ class PlayUrlResolver(
     }
 
     private fun loadSniffUrl(url: String) {
+        val token = requestToken
         mainHandler.post {
+            if (token !== requestToken) return@post
             sysWebView?.let { wv ->
                 wv.stopLoading()
                 currentWebUserAgent?.let { wv.settings.userAgentString = it }
@@ -875,7 +907,8 @@ class PlayUrlResolver(
         }
     }
 
-    private fun interceptSniffedResource(url: String, headers: MutableMap<String, String>): WebResourceResponse? {
+    private fun interceptSniffedResource(token: Any, url: String, headers: MutableMap<String, String>): WebResourceResponse? {
+        if (token !== requestToken) return null
         if (url.endsWith("/favicon.ico")) {
             return if (url.startsWith("http://127.0.0.1")) WebResourceResponse("image/x-icon", "UTF-8", null) else null
         }
@@ -884,48 +917,41 @@ class PlayUrlResolver(
         }
         val isAd = loadedAdCache.getOrPut(url) { AdBlocker.isAd(url) }
         if (!isAd) {
-            if (handleMultiSegmentUrl(url, headers)) {
-                return AdBlocker.createEmptyResource()
-            }
-            if (isSniffedVideoUrl(url)) {
+            val segments = multiSegmentUrls(url)
+            if (segments.isNotEmpty() || isSniffedVideoUrl(url)) {
                 val cookie = CookieManager.getInstance().getCookie(url)
                 if (!cookie.isNullOrEmpty()) {
                     headers["Cookie"] = cookie
                 }
-                foundVideoQueue.add(url)
-                foundVideoHeaders[url] = headers
-                if (foundCount.incrementAndGet() == 1) {
-                    val firstUrl = foundVideoQueue.poll() ?: url
-                    mainHandler.post {
+                // 拦截器运行在 WebView 工作线程；校验会话与修改备用队列必须在主线程一次完成。
+                mainHandler.post {
+                    if (token !== requestToken) return@post
+                    val stream = segments.firstOrNull() ?: url
+                    if (foundCount.incrementAndGet() == 1) {
+                        segmentedUrls = segments
                         mainHandler.removeCallbacks(sniffTimeoutRunnable)
                         stopWebView(destroy = false)
-                        purifyAndEmit(firstUrl, headers)
+                        purifyAndEmit(stream, headers)
+                    } else {
+                        foundVideoQueue.add(stream)
+                        foundVideoHeaders[stream] = headers
                     }
                 }
+                return AdBlocker.createEmptyResource()
             }
         }
         return if (isAd || foundCount.get() > 0) AdBlocker.createEmptyResource() else null
     }
 
-    private fun handleMultiSegmentUrl(url: String, headers: Map<String, String>): Boolean {
+    private fun multiSegmentUrls(url: String): List<String> {
         if (url.startsWith("https://www.ziyuantt.com/") && url.endsWith(".mp4")) {
             val st = url.indexOf("&url=")
             if (st > 1) {
                 val parts = url.substring(st + 5).split("|").filter { it.isNotEmpty() }
-                if (parts.size >= 2) {
-                    segmentedUrls = parts
-                    if (foundCount.incrementAndGet() == 1) {
-                        mainHandler.post {
-                            mainHandler.removeCallbacks(sniffTimeoutRunnable)
-                            stopWebView(destroy = false)
-                            purifyAndEmit(parts[0], headers)
-                        }
-                    }
-                    return true
-                }
+                if (parts.size >= 2) return parts
             }
         }
-        return false
+        return emptyList()
     }
 
     private fun isSniffedVideoUrl(url: String): Boolean {
@@ -945,49 +971,57 @@ class PlayUrlResolver(
     }
 
     private fun stopWebView(destroy: Boolean) {
+        // 延迟清理只操作被捕获的旧 View，不能停止下一次请求刚创建的 View。
+        val oldWebView = sysWebView
+        val oldXWalk = xwalkWebView
+        if (oldWebView == null && oldXWalk == null) return
+        if (destroy) {
+            sysWebView = null
+            xwalkWebView = null
+        }
         mainHandler.post {
-            sysWebView?.let { wv ->
+            oldWebView?.let { wv ->
                 wv.stopLoading()
-                wv.loadUrl("about:blank")
                 if (destroy) {
                     (wv.parent as? ViewGroup)?.removeView(wv)
                     wv.removeAllViews()
                     wv.destroy()
-                    sysWebView = null
-                }
+                } else wv.loadUrl("about:blank")
             }
-            xwalkWebView?.let { xw ->
+            oldXWalk?.let { xw ->
                 xw.stopLoading()
-                xw.loadUrl("about:blank")
                 if (destroy) {
                     (xw.parent as? ViewGroup)?.removeView(xw)
                     xw.removeAllViews()
                     xw.onDestroy()
-                    xwalkWebView = null
-                }
+                } else xw.loadUrl("about:blank")
             }
         }
     }
 
     fun cancelPending(stopP2P: Boolean = false) {
+        val previousToken = requestToken
+        requestToken = Any()
         mainHandler.removeCallbacks(sniffTimeoutRunnable)
         activeJob?.cancel()
         scope.coroutineContext.cancelChildren()
-        OkGo.getInstance().cancelTag("play")
-        OkGo.getInstance().cancelTag("json_jx")
-        OkGo.getInstance().cancelTag("m3u8-1")
-        OkGo.getInstance().cancelTag("m3u8-2")
-        stopWebView(destroy = false)
-        if (stopP2P) {
+        OkGo.getInstance().cancelTag(previousToken)
+        resetSniffQueue()
+        stopWebView(destroy = true)
+        if (stopP2P && !forDownload) {
             Thunder.stop(true)
             Jianpian.finish()
             App.getInstance().dashData = null
         }
     }
 
-    fun release() {
-        cancelPending(stopP2P = true)
-        stopWebView(destroy = true)
+    fun release(stopP2P: Boolean = true) {
+        // 下载协程取消时可能从 IO 线程进入；队列和 WebView 统一由主线程清理。
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { release(stopP2P) }
+            return
+        }
+        cancelPending(stopP2P)
     }
 
     companion object {

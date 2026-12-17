@@ -13,6 +13,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,7 +43,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.ViewList
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -59,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,9 +88,6 @@ import com.quick.tvbox.bean.MovieSort
 import com.quick.tvbox.bean.SourceBean
 import com.quick.tvbox.cache.RoomDataManger
 import com.quick.tvbox.data.AppDataManager
-import com.quick.tvbox.event.AppEvent
-import com.quick.tvbox.event.AppEventBus
-import com.quick.tvbox.event.RefreshEvent
 import com.quick.tvbox.ui.compose.components.MediaPosterCard
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
@@ -98,6 +101,7 @@ import com.quick.tvbox.util.DefaultConfig
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.UA
 import com.quick.tvbox.viewmodel.SourceViewModel
+import com.quick.tvbox.viewmodel.SubscriptionViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -108,6 +112,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+private class CategoryRequest(val page: Int, val result: LiveData<AbsXml>)
+
 /**
  * 首页全量 Compose 实现（整合原 HomeActivity + UserFragment + GridFragment）：
  * - 启动自动拉取并解密订阅配置 + Spider JAR、支持默认启动进直播、数据源弹窗切换（带搜索过滤）、实时时钟；
@@ -116,6 +122,7 @@ import java.util.Locale
  */
 @Composable
 fun HomeScreen(
+    subscriptions: SubscriptionViewModel,
     onNavigateDetail: (sourceKey: String, vodId: String) -> Unit,
     onNavigateSearch: (query: String) -> Unit,
     onNavigateFastSearch: (keyword: String) -> Unit,
@@ -134,12 +141,18 @@ fun HomeScreen(
     val sourceVm: SourceViewModel = viewModel()
     val scope = rememberCoroutineScope()
 
-    var isConfigLoading by remember { mutableStateOf(false) }
+    val config = subscriptions.config
+    val currentSourceKey = subscriptions.home.key.orEmpty()
+    val isConfigLoading = subscriptions.progress != null
     var isSortLoading by remember { mutableStateOf(false) }
-    var loadingStatusText by remember { mutableStateOf("正在加载订阅源...") }
-    var configErrorMsg by remember { mutableStateOf<String?>(null) }
-    var currentSourceKey by rememberSaveable { mutableStateOf("") }
+    var loadingRecommendations by remember { mutableStateOf(false) }
+    var siteError by remember { mutableStateOf<String?>(null) }
+    val loadingStatusText = subscriptions.progress ?: if (isSortLoading) "正在加载站点分类" else "正在加载站点推荐"
+    var sortRequest by remember { mutableStateOf<LiveData<AbsSortXml>?>(null) }
+    var listRequest by remember { mutableStateOf<CategoryRequest?>(null) }
+    var listError by remember { mutableStateOf<String?>(null) }
     var selectedSortId by rememberSaveable { mutableStateOf("my0") }
+    var previousSite by rememberSaveable { mutableStateOf("") }
     var currentFolderSortId by remember { mutableStateOf<String?>(null) }
     val folderIdStack = remember { mutableStateListOf<String>() }
     var showSourcePicker by remember { mutableStateOf(false) }
@@ -148,21 +161,19 @@ fun HomeScreen(
     var homeRecMode by remember { mutableIntStateOf(Hawk.get(HawkConfig.HOME_REC, 1)) }
     var homeGridStyle by remember { mutableStateOf(Hawk.get(HawkConfig.HOME_REC_STYLE, true)) }
     var showSourceInHeader by remember { mutableStateOf(Hawk.get(HawkConfig.HOME_SHOW_SOURCE, true)) }
-    var searchInTop by remember { mutableStateOf(Hawk.get(HawkConfig.HOME_SEARCH_POSITION, false)) }
-    var menuInTop by remember { mutableStateOf(Hawk.get(HawkConfig.HOME_MENU_POSITION, true)) }
+    val menuInTop = remember { Hawk.get(HawkConfig.HOME_MENU_POSITION, true) }
+    val searchInTop = remember { Hawk.get(HawkConfig.HOME_SEARCH_POSITION, false) }
     var deleteHistoryMode by remember { mutableStateOf(false) }
 
     var clockText by remember { mutableStateOf("") }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
-    var autoEnteredLiveOnce by rememberSaveable { mutableStateOf(false) }
 
     val sortList = remember { mutableStateListOf<MovieSort.SortData>() }
     val siteRecVideos = remember { mutableStateListOf<Movie.Video>() }
     val doubanHotVideos = remember { mutableStateListOf<Movie.Video>() }
     val categoryVideos = remember { mutableStateListOf<Movie.Video>() }
-    var categoryPage by remember { mutableIntStateOf(1) }
+    var categoryPage by remember { mutableIntStateOf(0) }
     var categoryPageCount by remember { mutableIntStateOf(1) }
-    var isCategoryLoading by remember { mutableStateOf(false) }
     val activeFilterSelections = remember { mutableStateMapOf<String, String>() }
 
     // 实时观察 Room 历史记录表，在 HOME_REC==2 时零延迟响应历史更新与删除
@@ -187,6 +198,7 @@ fun HomeScreen(
 
     // 实时时钟
     LaunchedEffect(Unit) {
+        if (isMobile) return@LaunchedEffect
         val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
         while (isActive) {
             clockText = sdf.format(Date())
@@ -194,160 +206,49 @@ fun HomeScreen(
         }
     }
 
-    fun buildQuerySort(baseSort: MovieSort.SortData, overrideId: String? = currentFolderSortId): MovieSort.SortData {
-        if (overrideId.isNullOrEmpty()) return baseSort
-        return MovieSort.SortData(overrideId, baseSort.name).apply {
-            filters = baseSort.filters
-            filterSelect = baseSort.filterSelect
-            flag = baseSort.flag
-        }
-    }
-
-    fun loadHomeSourceCategories(resetToHomeTab: Boolean = true) {
-        val homeBean = ApiConfig.get().homeSourceBean
-        if (homeBean == null || homeBean.key.isNullOrEmpty()) {
-            isSortLoading = false
-            sortList.clear()
-            sortList.add(MovieSort.SortData("my0", context.getString(R.string.app_home)))
-            selectedSortId = "my0"
-            return
-        }
-        val switchingSite = currentSourceKey != homeBean.key
-        currentSourceKey = homeBean.key
-        if (resetToHomeTab || switchingSite) {
-            selectedSortId = "my0"
-            currentFolderSortId = null
-            folderIdStack.clear()
+    fun requestCategory(sort: MovieSort.SortData, page: Int = 1) {
+        if (page == 1) {
             categoryVideos.clear()
-            siteRecVideos.clear()
-            sortList.clear()
-            sortList.add(MovieSort.SortData("my0", context.getString(R.string.app_home)))
+            categoryPage = 0
+            categoryPageCount = 1
         }
-        isSortLoading = true
-        loadingStatusText = "正在解析站点分类..."
-        sourceVm.getSort(homeBean.key)
+        listError = null
+        // 快速切换筛选时，正在执行的爬虫不能读到下一次请求的筛选参数。
+        val query = MovieSort.SortData(currentFolderSortId ?: sort.id, sort.name).apply {
+            filters = sort.filters
+            filterSelect = HashMap(sort.filterSelect.orEmpty())
+            flag = sort.flag
+        }
+        listRequest = CategoryRequest(page, sourceVm.getList(query, page))
     }
 
-    fun ensureJarAndLoadCategories(useCache: Boolean = true, resetToHomeTab: Boolean = true) {
-        val spiderUrl = ApiConfig.get().spider.orEmpty().trim()
-        if (spiderUrl.isNotEmpty() && !ApiConfig.get().isMainJarLoaded) {
-            isConfigLoading = true
-            loadingStatusText = "正在加载爬虫引擎..."
-            ApiConfig.get().loadJar(useCache, spiderUrl, object : ApiConfig.LoadConfigCallback {
-                override fun success() {
-                    isConfigLoading = false
-                    loadHomeSourceCategories(resetToHomeTab = resetToHomeTab)
-                }
-
-                override fun retry() {
-                    ensureJarAndLoadCategories(useCache = false, resetToHomeTab = resetToHomeTab)
-                }
-
-                override fun error(msg: String?) {
-                    isConfigLoading = false
-                    if (!msg.isNullOrBlank()) {
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    }
-                    // 即使主 jar 加载异常，仍继续拉取 CMS / JS 站点分类（与原版 HomeActivity 一致）
-                    loadHomeSourceCategories(resetToHomeTab = resetToHomeTab)
-                }
-            })
-        } else {
-            loadHomeSourceCategories(resetToHomeTab = resetToHomeTab)
-        }
+    fun loadHomeSourceCategories(reset: Boolean = true) {
+        siteError = null
+        loadingRecommendations = false
+        sortRequest = null
+        listRequest = null
+        listError = null
+        currentFolderSortId = null
+        folderIdStack.clear()
+        activeFilterSelections.clear()
+        showFilterPanel = false
+        deleteHistoryMode = false
+        categoryVideos.clear()
+        siteRecVideos.clear()
+        sortList.clear()
+        if (reset) selectedSortId = "my0"
+        isSortLoading = currentSourceKey.isNotEmpty()
+        if (isSortLoading) sortRequest = sourceVm.getSort(currentSourceKey)
     }
 
-    fun reloadApiConfig(useCache: Boolean = false) {
-        val defaultSource = runCatching { context.getString(R.string.app_source) }.getOrDefault("")
-        val apiUrl = Hawk.get(HawkConfig.API_URL, defaultSource).orEmpty().trim()
-        if (apiUrl.isBlank()) {
-            sortList.clear()
-            sortList.add(MovieSort.SortData("my0", context.getString(R.string.app_home)))
-            configErrorMsg = "尚未配置订阅源地址，请前往「设置」填入或扫码推送接口地址"
-            return
-        }
-        isConfigLoading = true
-        loadingStatusText = "正在加载订阅源..."
-        configErrorMsg = null
-        ApiConfig.get().loadConfig(useCache, object : ApiConfig.LoadConfigCallback {
-            override fun success() {
-                configErrorMsg = null
-                AppEventBus.post(AppEvent.WallpaperChanged())
-                val spiderUrl = ApiConfig.get().spider.orEmpty().trim()
-                val afterJarReady: () -> Unit = {
-                    isConfigLoading = false
-                    loadHomeSourceCategories(resetToHomeTab = true)
-                    if (!autoEnteredLiveOnce && Hawk.get(HawkConfig.HOME_DEFAULT_SHOW, false)) {
-                        autoEnteredLiveOnce = true
-                        onNavigateLive()
-                    }
-                }
-                if (spiderUrl.isNotEmpty()) {
-                    loadingStatusText = "正在加载爬虫引擎..."
-                    ApiConfig.get().loadJar(useCache, spiderUrl, object : ApiConfig.LoadConfigCallback {
-                        override fun success() {
-                            if (!useCache) {
-                                Toast.makeText(context, context.getString(R.string.hm_ok), Toast.LENGTH_SHORT).show()
-                            }
-                            afterJarReady()
-                        }
-
-                        override fun retry() {
-                            afterJarReady()
-                        }
-
-                        override fun error(msg: String?) {
-                            if (!msg.isNullOrBlank()) {
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            }
-                            afterJarReady()
-                        }
-                    })
-                } else {
-                    afterJarReady()
-                }
-            }
-
-            override fun retry() {
-                reloadApiConfig(useCache = false)
-            }
-
-            override fun error(msg: String?) {
-                isConfigLoading = false
-                configErrorMsg = msg ?: "配置加载失败"
-                if (sortList.isEmpty()) {
-                    sortList.add(MovieSort.SortData("my0", context.getString(R.string.app_home)))
-                }
-            }
-        }, activity)
-    }
-
-    // 首次进入或从设置/详情返回首页时：同步最新设置、校验 API_URL 与主站点变更、确保爬虫 JAR 与分类已加载
-    LaunchedEffect(Unit) {
-        homeRecMode = Hawk.get(HawkConfig.HOME_REC, 1)
-        homeGridStyle = Hawk.get(HawkConfig.HOME_REC_STYLE, true)
-        showSourceInHeader = Hawk.get(HawkConfig.HOME_SHOW_SOURCE, true)
-        searchInTop = Hawk.get(HawkConfig.HOME_SEARCH_POSITION, false)
-        menuInTop = Hawk.get(HawkConfig.HOME_MENU_POSITION, true)
-
-        val defaultSource = runCatching { context.getString(R.string.app_source) }.getOrDefault("")
-        val configuredUrl = Hawk.get(HawkConfig.API_URL, defaultSource).orEmpty().trim()
-        val loadedUrl = ApiConfig.get().loadedApiUrl.orEmpty().trim()
-        val hb = ApiConfig.get().homeSourceBean
-
-        when {
-            ApiConfig.get().sourceBeanList.isNullOrEmpty() -> {
-                reloadApiConfig(useCache = false)
-            }
-            configuredUrl.isNotEmpty() && loadedUrl.isNotEmpty() && configuredUrl != loadedUrl -> {
-                reloadApiConfig(useCache = false)
-            }
-            hb != null && !hb.key.isNullOrEmpty() && hb.key != currentSourceKey -> {
-                ensureJarAndLoadCategories(useCache = true, resetToHomeTab = true)
-            }
-            sortList.size <= 1 -> {
-                ensureJarAndLoadCategories(useCache = true, resetToHomeTab = selectedSortId == "my0")
-            }
+    // 同地址重载也会得到新的配置实例。仅首页在前台时拉分类，返回时不重复下载配置或 JAR。
+    LaunchedEffect(config, currentSourceKey) {
+        val site = "${config.loadedApiUrl}\n$currentSourceKey"
+        loadHomeSourceCategories(reset = previousSite != site)
+        previousSite = site
+        if (subscriptions.autoEnterLive) {
+            subscriptions.autoEnterLive = false
+            onNavigateLive()
         }
     }
 
@@ -359,50 +260,39 @@ fun HomeScreen(
             doubanHotVideos.addAll(list)
         } else if (homeRecMode == 1 && siteRecVideos.isEmpty() && currentSourceKey.isNotEmpty() && !isSortLoading && !isConfigLoading) {
             isSortLoading = true
-            loadingStatusText = "正在加载站点推荐..."
-            sourceVm.getSort(currentSourceKey)
+            sortRequest = sourceVm.getSort(currentSourceKey)
         }
     }
 
-    // 监听全局配置变更事件（如扫码推送新 API_URL、设置页修改源或首页样式）
-    LaunchedEffect(Unit) {
-        AppEventBus.events.collect { ev ->
-            if (ev is AppEvent.Refresh) {
-                when (ev.type) {
-                    RefreshEvent.TYPE_API_URL_CHANGE -> {
-                        val newUrl = (ev.obj as? String)?.trim().orEmpty()
-                        if (newUrl.isNotEmpty()) {
-                            Hawk.put(HawkConfig.API_URL, newUrl)
-                            reloadApiConfig(useCache = false)
-                        }
-                    }
-                    RefreshEvent.TYPE_REFRESH -> {
-                        homeRecMode = Hawk.get(HawkConfig.HOME_REC, 1)
-                        homeGridStyle = Hawk.get(HawkConfig.HOME_REC_STYLE, true)
-                        showSourceInHeader = Hawk.get(HawkConfig.HOME_SHOW_SOURCE, true)
-                        searchInTop = Hawk.get(HawkConfig.HOME_SEARCH_POSITION, false)
-                        menuInTop = Hawk.get(HawkConfig.HOME_MENU_POSITION, true)
-                        val hb = ApiConfig.get().homeSourceBean
-                        if (hb != null && !hb.key.isNullOrEmpty() && hb.key != currentSourceKey) {
-                            ensureJarAndLoadCategories(useCache = true, resetToHomeTab = true)
-                        }
-                    }
-                }
-            }
-        }
+    LaunchedEffect(sortRequest, isSortLoading, loadingRecommendations) {
+        if (!isSortLoading && !loadingRecommendations) return@LaunchedEffect
+        delay(18_000L)
+        siteError = if (isSortLoading) "加载站点超时" else "加载推荐超时"
+        if (isSortLoading) selectedSortId = "my0"
+        isSortLoading = false
+        loadingRecommendations = false
+        sortRequest = null
     }
 
-    // 直接订阅 LiveData Observer，确保同一站点先返回分类、后返回推荐列表的两次推送都能即时刷新 UI
-    DisposableEffect(sourceVm) {
+    // 分类和推荐可分两次返回，旧请求的观察者随请求替换一起移除。
+    DisposableEffect(sortRequest) {
+        val request = sortRequest
         val sortObserver = Observer<AbsSortXml?> { data ->
+            if (sortRequest !== request) return@Observer
+            val firstResult = isSortLoading
             isSortLoading = false
-            val activeKey = ApiConfig.get().homeSourceBean?.key?.takeIf { it.isNotEmpty() } ?: currentSourceKey
+            loadingRecommendations = data?.loadingRecommendations == true
+            siteError = if (data == null) "站点加载失败，请重试或切换站点" else null
+            val activeKey = currentSourceKey
             val rawClasses = data?.classes?.sortList ?: ArrayList()
             val adjusted = DefaultConfig.adjustSort(activeKey, rawClasses, true)
             sortList.clear()
             sortList.addAll(adjusted)
             if (selectedSortId != "my0" && adjusted.none { it.id == selectedSortId }) {
                 selectedSortId = "my0"
+            }
+            if (firstResult && selectedSortId != "my0" && listRequest == null) {
+                adjusted.firstOrNull { it.id == selectedSortId }?.let { requestCategory(it) }
             }
             if (data?.videoList != null) {
                 siteRecVideos.clear()
@@ -412,31 +302,43 @@ fun HomeScreen(
                 siteRecVideos.addAll(data.videoList)
             }
         }
+        request?.observeForever(sortObserver)
+        onDispose { request?.removeObserver(sortObserver) }
+    }
+    LaunchedEffect(listRequest) {
+        val request = listRequest ?: return@LaunchedEffect
+        delay(18_000L)
+        if (request === listRequest) {
+            listRequest = null
+            listError = "第 ${request.page} 页加载超时"
+        }
+    }
+    DisposableEffect(listRequest) {
+        val request = listRequest
         val listObserver = Observer<AbsXml?> { res ->
-            isCategoryLoading = false
-            val movie = res?.movie ?: return@Observer
-            if (categoryPage <= 1) {
-                categoryVideos.clear()
+            if (request == null || listRequest !== request) return@Observer
+            listRequest = null
+            val movie = res?.movie
+            if (movie == null) {
+                listError = "第 ${request.page} 页加载失败"
+                return@Observer
             }
-            val activeKey = ApiConfig.get().homeSourceBean?.key?.takeIf { it.isNotEmpty() } ?: currentSourceKey
-            movie.videoList?.let { vList ->
-                vList.forEach { v ->
-                    if (v.sourceKey.isNullOrEmpty()) v.sourceKey = activeKey
-                }
-                categoryVideos.addAll(vList)
+            // 成功才推进页码。失败期间保留列表和滚动位置，重试仍请求原页。
+            categoryPage = request.page
+            val pageItems = movie.videoList.orEmpty()
+            pageItems.forEach { v ->
+                if (v.sourceKey.isNullOrEmpty()) v.sourceKey = currentSourceKey
             }
-            categoryPageCount = if (movie.pagecount > 0) {
-                movie.pagecount
-            } else {
-                categoryPage + if ((movie.videoList?.size ?: 0) >= 15) 1 else 0
+            categoryVideos.addAll(pageItems)
+            categoryPageCount = when {
+                pageItems.isEmpty() -> categoryPage
+                movie.pagecount > 0 -> movie.pagecount
+                pageItems.size >= 15 -> categoryPage + 1
+                else -> categoryPage
             }
         }
-        sourceVm.sortResult.observeForever(sortObserver)
-        sourceVm.listResult.observeForever(listObserver)
-        onDispose {
-            sourceVm.sortResult.removeObserver(sortObserver)
-            sourceVm.listResult.removeObserver(listObserver)
-        }
+        request?.result?.observeForever(listObserver)
+        onDispose { request?.result?.removeObserver(listObserver) }
     }
 
     fun selectCategory(sort: MovieSort.SortData) {
@@ -454,22 +356,13 @@ fun HomeScreen(
         showFilterPanel = false
         activeFilterSelections.clear()
         sort.filterSelect?.forEach { (k, v) -> activeFilterSelections[k] = v }
-        if (sort.id != "my0") {
-            categoryPage = 1
-            categoryPageCount = 1
-            categoryVideos.clear()
-            isCategoryLoading = true
-            sourceVm.getList(sort, 1)
-        }
+        if (sort.id != "my0") requestCategory(sort) else listRequest = null
     }
 
     fun loadNextCategoryPage() {
         val currentSort = sortList.firstOrNull { it.id == selectedSortId } ?: return
-        if (selectedSortId == "my0" || isCategoryLoading || categoryPage >= categoryPageCount) return
-        val nextPage = categoryPage + 1
-        categoryPage = nextPage
-        isCategoryLoading = true
-        sourceVm.getList(buildQuerySort(currentSort), nextPage)
+        if (selectedSortId == "my0" || listRequest != null || categoryPage >= categoryPageCount) return
+        requestCategory(currentSort, categoryPage + 1)
     }
 
     fun handlePosterClick(vod: Movie.Video) {
@@ -488,11 +381,7 @@ fun HomeScreen(
         if (selectedSortId != "my0" && vod.tag == "folder" && !vod.id.isNullOrEmpty() && activeSort != null) {
             folderIdStack.add(currentFolderSortId ?: selectedSortId)
             currentFolderSortId = vod.id
-            categoryPage = 1
-            categoryPageCount = 1
-            categoryVideos.clear()
-            isCategoryLoading = true
-            sourceVm.getList(buildQuerySort(activeSort, vod.id), 1)
+            requestCategory(activeSort)
             return
         }
         val vid = vod.id.orEmpty()
@@ -520,15 +409,12 @@ fun HomeScreen(
                 val targetFolderId = if (prevId == selectedSortId && folderIdStack.isEmpty()) null else prevId
                 currentFolderSortId = targetFolderId
                 val activeSort = sortList.firstOrNull { it.id == selectedSortId }
-                if (activeSort != null) {
-                    categoryPage = 1
-                    categoryPageCount = 1
-                    categoryVideos.clear()
-                    isCategoryLoading = true
-                    sourceVm.getList(buildQuerySort(activeSort, targetFolderId), 1)
-                }
+                if (activeSort != null) requestCategory(activeSort)
             }
-            selectedSortId != "my0" -> selectedSortId = "my0"
+            selectedSortId != "my0" -> {
+                listRequest = null
+                selectedSortId = "my0"
+            }
             else -> {
                 val now = System.currentTimeMillis()
                 if (now - lastBackPressMs < 2000L) {
@@ -550,9 +436,8 @@ fun HomeScreen(
             )
     ) {
         // ====== 1. 顶部状态与站点栏（腾讯视频手机顶栏 vs 云视听极光 TV 顶栏） ======
-        val homeSourceName = remember(currentSourceKey, isConfigLoading) {
-            ApiConfig.get().homeSourceBean?.name ?: "TVBox"
-        }
+        val homeSourceName = subscriptions.home.name?.takeIf { it.isNotBlank() } ?: "添加订阅"
+        val openSource = { if (currentSourceKey.isEmpty()) subscriptions.edit() else showSourcePicker = true }
         if (isMobile) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -561,10 +446,11 @@ fun HomeScreen(
             ) {
                 TvActionButton(
                     text = "$homeSourceName ▾",
+                    modifier = Modifier.widthIn(max = 140.dp),
                     icon = Icons.Default.Storage,
                     selected = true,
                     compact = true,
-                    onClick = { showSourcePicker = true }
+                    onClick = openSource
                 )
 
                 // 移动端顶栏沉浸式圆角搜索入口框
@@ -588,7 +474,7 @@ fun HomeScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = if (isConfigLoading || isSortLoading) loadingStatusText else "搜索片名、演员...",
+                            text = "搜索片名、演员",
                             color = Color(0x99FFFFFF),
                             fontSize = 13.sp,
                             maxLines = 1,
@@ -622,15 +508,16 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     TvActionButton(
-                        text = if (showSourceInHeader) "$homeSourceName ▾" else "切换站源 ▾",
+                        text = if (showSourceInHeader) "$homeSourceName ▾" else "切换站点 ▾",
+                        modifier = Modifier.widthIn(max = 164.dp),
                         icon = Icons.Default.Storage,
                         selected = true,
                         compact = true,
-                        onClick = { showSourcePicker = true }
+                        onClick = openSource
                     )
 
-                    // 极光风格顶栏快捷搜索胶囊框
-                    TvFocusableSurface(
+                    // 分类页没有功能栏，始终保留顶栏搜索。
+                    if (searchInTop || selectedSortId != "my0") TvFocusableSurface(
                         onClick = { onNavigateSearch("") },
                         focusScale = 1.04f,
                         shape = RoundedCornerShape(20.dp),
@@ -693,14 +580,6 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (isConfigLoading || isSortLoading) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(loadingStatusText, color = Color(0xBBFFFFFF), fontSize = 13.sp)
-                    }
                     Text(
                         text = clockText,
                         color = Color(0xF2FFFFFF),
@@ -739,10 +618,19 @@ fun HomeScreen(
         if (selectedSortId == "my0") {
             HomeDashboardContent(
                 menuInTop = menuInTop,
+                searchInTop = searchInTop,
+                onNavigateSearch = { onNavigateSearch("") },
                 homeRecMode = homeRecMode,
                 homeGridStyle = homeGridStyle,
                 deleteHistoryMode = deleteHistoryMode,
-                configErrorMsg = configErrorMsg,
+                loadingText = when {
+                    isConfigLoading || isSortLoading -> loadingStatusText
+                    loadingRecommendations && homeRecMode == 1 -> loadingStatusText
+                    else -> null
+                },
+                configErrorMsg = subscriptions.startupError ?: siteError,
+                needsSubscription = currentSourceKey.isEmpty(),
+                onOpenSource = openSource,
                 doubanVideos = doubanHotVideos,
                 siteRecVideos = siteRecVideos,
                 historyVideos = historyVideos,
@@ -755,7 +643,10 @@ fun HomeScreen(
                     homeGridStyle = !homeGridStyle
                     Hawk.put(HawkConfig.HOME_REC_STYLE, homeGridStyle)
                 },
-                onRetryConfig = { reloadApiConfig(useCache = false) },
+                onRetryConfig = {
+                    if (currentSourceKey.isEmpty()) subscriptions.load(subscriptions.address)
+                    else loadHomeSourceCategories()
+                },
                 onPosterClick = ::handlePosterClick,
                 onPosterLongClick = { vod ->
                     if (homeRecMode == 2 && !vod.id.isNullOrEmpty()) {
@@ -777,10 +668,12 @@ fun HomeScreen(
             val activeSort = sortList.firstOrNull { it.id == selectedSortId }
             CategoryGridContent(
                 activeSort = activeSort,
+                folderId = currentFolderSortId,
                 showFilterPanel = showFilterPanel,
                 activeFilterSelections = activeFilterSelections,
                 videos = categoryVideos,
-                isLoading = isCategoryLoading,
+                isLoading = listRequest != null || isSortLoading,
+                error = listError,
                 onSelectFilter = { key, value ->
                     if (activeSort != null) {
                         if (value.isEmpty()) {
@@ -790,11 +683,7 @@ fun HomeScreen(
                             activeFilterSelections[key] = value
                             activeSort.filterSelect[key] = value
                         }
-                        categoryPage = 1
-                        categoryPageCount = 1
-                        categoryVideos.clear()
-                        isCategoryLoading = true
-                        sourceVm.getList(buildQuerySort(activeSort), 1)
+                        requestCategory(activeSort)
                     }
                 },
                 onLoadMore = ::loadNextCategoryPage,
@@ -812,8 +701,11 @@ fun HomeScreen(
             currentKey = currentSourceKey,
             onSelect = { bean ->
                 showSourcePicker = false
-                ApiConfig.get().setSourceBean(bean)
-                ensureJarAndLoadCategories(useCache = true, resetToHomeTab = true)
+                if (bean.key == currentSourceKey) loadHomeSourceCategories() else subscriptions.selectSite(bean)
+            },
+            onEditSubscription = {
+                showSourcePicker = false
+                subscriptions.edit()
             },
             onDismiss = { showSourcePicker = false }
         )
@@ -823,10 +715,15 @@ fun HomeScreen(
 @Composable
 private fun HomeDashboardContent(
     menuInTop: Boolean,
+    searchInTop: Boolean,
+    onNavigateSearch: () -> Unit,
     homeRecMode: Int,
     homeGridStyle: Boolean,
     deleteHistoryMode: Boolean,
+    loadingText: String?,
     configErrorMsg: String?,
+    needsSubscription: Boolean,
+    onOpenSource: () -> Unit,
     doubanVideos: List<Movie.Video>,
     siteRecVideos: List<Movie.Video>,
     historyVideos: List<Movie.Video>,
@@ -853,6 +750,12 @@ private fun HomeDashboardContent(
                 contentPadding = PaddingValues(vertical = 2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                if (!searchInTop) item(key = "search") {
+                    TvAuroraFeatureTile(
+                        title = "全网搜索", subtitle = "片名 · 首字母", icon = Icons.Default.Search,
+                        accentColor = Color(0xFF42A5F5), onClick = onNavigateSearch
+                    )
+                }
                 item(key = "live") {
                     TvAuroraFeatureTile(
                         title = "电视直播",
@@ -932,32 +835,6 @@ private fun HomeDashboardContent(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
-        if (!configErrorMsg.isNullOrEmpty()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0x55B71C1C), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-            ) {
-                Text(
-                    text = configErrorMsg,
-                    color = Color(0xFFFFCDD2),
-                    fontSize = 13.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                TvActionButton(
-                    text = "重试",
-                    icon = Icons.Default.Refresh,
-                    compact = true,
-                    onClick = onRetryConfig
-                )
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-        }
-
         val recTitle = when (homeRecMode) {
             0 -> "豆瓣高分热播"
             2 -> if (deleteHistoryMode) "最近观看 · 删除模式（点击卡片移除）" else "最近观看"
@@ -968,7 +845,7 @@ private fun HomeDashboardContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
+            if (!isMobile) Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f, fill = false)
@@ -997,30 +874,22 @@ private fun HomeDashboardContent(
                 }
             }
 
-            // 右侧一键直达分段胶囊（告别盲点轮换）：站点推荐 | 豆瓣热播 | 最近观看 (+ TV 端视图切换)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                TvFilterChip(
-                    text = "站点推荐",
-                    selected = homeRecMode == 1,
-                    onClick = { onSelectRecMode(1) }
-                )
-                TvFilterChip(
-                    text = "豆瓣热播",
-                    selected = homeRecMode == 0,
-                    onClick = { onSelectRecMode(0) }
-                )
-                if (!isMobile) {
+                listOf(1 to "站点推荐", 0 to "豆瓣热播", 2 to "最近观看").forEach { (mode, label) ->
                     TvFilterChip(
-                        text = "最近观看",
-                        selected = homeRecMode == 2,
-                        onClick = { onSelectRecMode(2) }
+                        text = if (mode == 2 && deleteHistoryMode && isMobile) "删除模式" else label,
+                        selected = homeRecMode == mode,
+                        modifier = if (isMobile) Modifier.weight(1f).height(38.dp) else Modifier,
+                        onClick = { onSelectRecMode(mode) }
                     )
+                }
+                if (!isMobile) {
                     TvActionButton(
                         text = if (homeGridStyle) "海报墙" else "单行流",
-                        icon = if (homeGridStyle) Icons.Default.GridView else Icons.Default.ViewList,
+                        icon = if (homeGridStyle) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
                         compact = true,
                         onClick = onToggleGridStyle
                     )
@@ -1029,6 +898,32 @@ private fun HomeDashboardContent(
         }
 
         Spacer(modifier = Modifier.height(if (isMobile) 10.dp else 12.dp))
+
+        if (homeRecMode == 1 && (loadingText != null || needsSubscription || configErrorMsg != null)) {
+            val failed = configErrorMsg != null && loadingText == null
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .background(if (failed) Color(0x554A242D) else Color(0xCC1C2030), RoundedCornerShape(14.dp))
+                    .padding(if (isMobile) 16.dp else 14.dp)
+            ) {
+                if (loadingText != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text(loadingText, color = Color.White, fontSize = 14.sp)
+                    }
+                } else {
+                    Text(configErrorMsg ?: "添加点播订阅", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    if (!failed) Text("输入订阅地址、选择本地配置，或用手机扫码推送。", color = Color(0xBFFFFFFF), fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvActionButton(if (needsSubscription) "配置订阅" else "切换站点", icon = Icons.Default.Storage,
+                            selected = true, onClick = onOpenSource)
+                        if (failed) TvActionButton("重试", icon = Icons.Default.Refresh, onClick = onRetryConfig)
+                    }
+                }
+            }
+            return
+        }
 
         val displayList = when (homeRecMode) {
             0 -> doubanVideos
@@ -1049,7 +944,7 @@ private fun HomeDashboardContent(
                     fontSize = 15.sp
                 )
             }
-        } else if (homeGridStyle || isMobile) {
+        } else if (homeGridStyle) {
             val gridCols = if (isMobile) 3 else 5
             val hSpacing = if (isMobile) 10.dp else 16.dp
             val vSpacing = if (isMobile) 12.dp else 18.dp
@@ -1099,7 +994,7 @@ private fun HomeDashboardContent(
                         deleteMode = homeRecMode == 2 && deleteHistoryMode,
                         onClick = { onPosterClick(vod) },
                         onLongClick = { onPosterLongClick(vod) },
-                        modifier = Modifier.width(168.dp)
+                        modifier = Modifier.width(if (isMobile) 140.dp else 168.dp)
                     )
                 }
             }
@@ -1110,25 +1005,27 @@ private fun HomeDashboardContent(
 @Composable
 private fun CategoryGridContent(
     activeSort: MovieSort.SortData?,
+    folderId: String?,
     showFilterPanel: Boolean,
     activeFilterSelections: Map<String, String>,
     videos: List<Movie.Video>,
     isLoading: Boolean,
+    error: String?,
     onSelectFilter: (key: String, value: String) -> Unit,
     onLoadMore: () -> Unit,
     onPosterClick: (Movie.Video) -> Unit,
     onPosterLongClick: (Movie.Video) -> Unit
 ) {
-    val gridState = rememberLazyGridState()
-    val shouldLoadMore by remember {
+    val gridState = key(activeSort?.id, folderId, activeFilterSelections.toMap()) { rememberLazyGridState() }
+    val shouldLoadMore by remember(gridState) {
         derivedStateOf {
             val total = gridState.layoutInfo.totalItemsCount
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             total > 0 && lastVisible >= total - 10
         }
     }
-    LaunchedEffect(shouldLoadMore, videos.size) {
-        if (shouldLoadMore && !isLoading) {
+    LaunchedEffect(shouldLoadMore, videos.size, error) {
+        if (shouldLoadMore && !isLoading && error == null) {
             onLoadMore()
         }
     }
@@ -1140,6 +1037,8 @@ private fun CategoryGridContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 190.dp)
+                    .verticalScroll(rememberScrollState())
                     .background(Color(0xAA161924), RoundedCornerShape(10.dp))
                     .padding(12.dp)
             ) {
@@ -1171,6 +1070,17 @@ private fun CategoryGridContent(
             Spacer(modifier = Modifier.height(10.dp))
         }
 
+        if (error != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
+            ) {
+                Text(error, color = Color.White, fontSize = 14.sp)
+                TvActionButton("重试", icon = Icons.Default.Refresh, compact = true, onClick = onLoadMore)
+            }
+            if (videos.isEmpty()) return@Column
+        }
         if (videos.isEmpty() && isLoading) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -1190,7 +1100,7 @@ private fun CategoryGridContent(
                 horizontalArrangement = Arrangement.spacedBy(hSpacing),
                 verticalArrangement = Arrangement.spacedBy(vSpacing),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.weight(1f)
             ) {
                 itemsIndexed(
                     videos,
@@ -1206,18 +1116,20 @@ private fun CategoryGridContent(
                     )
                 }
             }
+            if (isLoading) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
         }
     }
 }
 
 @Composable
-private fun SourcePickerDialog(
+internal fun SourcePickerDialog(
     currentKey: String,
     onSelect: (SourceBean) -> Unit,
+    onEditSubscription: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var filterKeyword by remember { mutableStateOf("") }
-    val allSources = remember {
+    val allSources = remember(ApiConfig.get()) {
         ApiConfig.get().sourceBeanList?.filter { it.hide == 0 }.orEmpty()
     }
     val filtered = remember(allSources, filterKeyword) {
@@ -1226,11 +1138,17 @@ private fun SourcePickerDialog(
     }
 
     TvAdaptiveDialog(
-        title = "切换首页数据源 (${filtered.size})",
+        title = "首页站点 · ${filtered.size}",
         width = 660.dp,
         onDismiss = onDismiss
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            TvActionButton("更换订阅地址 / 本地文件", icon = Icons.Default.Storage, onClick = onEditSubscription,
+                modifier = Modifier.fillMaxWidth())
+            if (allSources.isEmpty()) {
+                Text("请先加载点播订阅", color = Color.LightGray)
+                return@TvAdaptiveDialog
+            }
             OutlinedTextField(
                 value = filterKeyword,
                 onValueChange = { filterKeyword = it },
@@ -1238,6 +1156,7 @@ private fun SourcePickerDialog(
                 placeholder = { Text("输入站点名称快速检索...") },
                 modifier = Modifier.fillMaxWidth()
             )
+            if (filtered.isEmpty()) Text("没有匹配的站点", color = Color.LightGray)
             val isMobile = LocalIsMobile.current
             LazyVerticalGrid(
                 columns = GridCells.Fixed(if (isMobile) 2 else 3),
@@ -1245,7 +1164,7 @@ private fun SourcePickerDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(320.dp)
+                    .heightIn(max = 300.dp)
             ) {
                 items(filtered.size, key = { filtered[it].key }) { idx ->
                     val bean = filtered[idx]

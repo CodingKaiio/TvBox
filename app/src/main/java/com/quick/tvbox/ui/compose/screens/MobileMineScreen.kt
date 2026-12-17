@@ -46,7 +46,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.orhanobut.hawk.Hawk
 import com.quick.tvbox.api.ApiConfig
 import com.quick.tvbox.bean.VodInfo
 import com.quick.tvbox.cache.RoomDataManger
@@ -54,8 +53,9 @@ import com.quick.tvbox.data.AppDataManager
 import com.quick.tvbox.ui.compose.components.MediaPosterCard
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
+import com.quick.tvbox.ui.compose.dialogs.sourceLabel
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
-import com.quick.tvbox.util.HawkConfig
+import com.quick.tvbox.viewmodel.SubscriptionViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -65,6 +65,7 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun MobileMineScreen(
+    subscriptions: SubscriptionViewModel,
     onNavigateDetail: (sourceKey: String, vodId: String) -> Unit,
     onNavigateHistory: () -> Unit,
     onNavigateCollect: () -> Unit,
@@ -89,9 +90,9 @@ fun MobileMineScreen(
     val downloadsFlow = remember { AppDataManager.get().downloadTaskDao.observeAll() }
     val allDownloads by downloadsFlow.collectAsState(initial = emptyList())
 
-    val homeSiteName = ApiConfig.get().homeSourceBean?.name?.takeIf { it.isNotBlank() } ?: "未选择站源"
-    val siteCount = ApiConfig.get().sourceBeanList?.count { it.hide == 0 } ?: 0
-    val apiUrl = Hawk.get(HawkConfig.API_URL, "").ifBlank { "使用内置默认订阅源" }
+    val homeSiteName = subscriptions.home.name.orEmpty()
+    val siteCount = subscriptions.config.sourceBeanList.count { it.hide == 0 }
+    val apiUrl = subscriptions.address
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -141,7 +142,7 @@ fun MobileMineScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "当前站源：$homeSiteName（共 $siteCount 个站点）",
+                                text = if (siteCount == 0) "尚未加载站点" else "$siteCount 个站点 · $homeSiteName",
                                 color = Color(0xBBFFFFFF),
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -157,13 +158,16 @@ fun MobileMineScreen(
                     )
                 }
 
-                Text(
-                    text = "接口：$apiUrl",
-                    color = Color(0x88FFFFFF),
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                TvFocusableSurface(onClick = { subscriptions.edit() }, modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp), defaultBg = Color(0x12FFFFFF)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(subscriptions.progress ?: sourceLabel(apiUrl).ifBlank { "添加点播订阅" },
+                            color = Color(0xCCFFFFFF), fontSize = 13.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(if (apiUrl.isEmpty()) "配置" else "换源", color = Color.White, fontSize = 13.sp)
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color.LightGray, modifier = Modifier.size(18.dp))
+                    }
+                }
             }
         }
 
@@ -268,19 +272,19 @@ fun MobileMineScreen(
                 MobileMineMenuRow(
                     icon = Icons.Default.FolderShared,
                     title = "网盘与局域网媒体",
-                    subtitle = "支持本地目录、WebDAV (Alist) 与 SMB 共享盘直播",
+                    subtitle = "本地目录、WebDAV 和 Alist",
                     onClick = onNavigateDrive
                 )
                 MobileMineMenuRow(
                     icon = Icons.Default.Cast,
                     title = "远程推送与直链播放",
-                    subtitle = "扫码投屏或粘贴 MP4 / M3U8 / 磁力链接直接播放",
+                    subtitle = "扫码投屏或粘贴视频链接",
                     onClick = onNavigatePush
                 )
                 MobileMineMenuRow(
                     icon = Icons.Default.Settings,
                     title = "系统全局设置",
-                    subtitle = "订阅接口、解码渲染、主题壁纸、DoH 与备份恢复",
+                    subtitle = "订阅、播放、主题、网络与备份",
                     onClick = onNavigateSettings
                 )
             }

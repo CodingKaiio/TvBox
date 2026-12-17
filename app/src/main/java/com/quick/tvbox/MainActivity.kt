@@ -47,6 +47,10 @@ class MainActivity : ComponentActivity() {
         const val TARGET_DETAIL = "detail"
         const val TARGET_DOWNLOADS = "downloads"
 
+        // 恢复存档重建任务栈时，新 Activity 可能先 onCreate，旧实例随后才 onDestroy。
+        // 只保存标记而不持有 Activity；旧实例不能停掉新首页的共享播放器和本地代理。
+        private var resourceOwner: Any? = null
+
         fun setLandscapeFullscreen(activity: Activity?, landscapeFullscreen: Boolean) {
             val act = activity ?: return
             if (!BuildConfig.IS_MOBILE) {
@@ -70,9 +74,11 @@ class MainActivity : ComponentActivity() {
 
     private var navControllerRef: NavHostController? = null
     private var isMobileLandscapeVideo: Boolean = false
+    private val resourceToken = Any()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        resourceOwner = resourceToken
         applySystemBarsMode(immersiveHidden = !BuildConfig.IS_MOBILE || isMobileLandscapeVideo)
         requestAndroid17LocalNetworkPermissionIfNeeded()
 
@@ -132,6 +138,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (resourceOwner !== resourceToken) return
         val isPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         val allowBg = Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0) == 1
         if (!isPip && !allowBg) {
@@ -140,7 +147,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) {
+        if (isFinishing && resourceOwner === resourceToken) {
+            resourceOwner = null
             PlaybackService.stopIfRunning()
             ExoPlayerEngine.getShared(this).release()
             ControlManager.get().stopServer()

@@ -167,8 +167,8 @@ fun FullscreenVodPlayerContainer(
         }
     }
 
-    // 局部刷新进度条与片尾自动跳下一集检测（500ms 一次）
-    LaunchedEffect(engine, skipOutroSec) {
+    // OSD 只刷新进度条；片尾与自然播完由引擎针对同一媒体统一处理。
+    LaunchedEffect(engine) {
         val sdf = SimpleDateFormat("HH:mm", Locale.getDefault())
         while (isActive) {
             currentPosMs = engine.getCurrentPosition()
@@ -178,13 +178,6 @@ fun FullscreenVodPlayerContainer(
             }
             clockText = sdf.format(Date())
 
-            if (skipOutroSec > 0 && durationMs > 30_000L && uiState.isPlaying) {
-                val remainMs = durationMs - currentPosMs
-                if (remainMs in 1..(skipOutroSec * 1000L)) {
-                    onPlayNext()
-                    delay(2000L)
-                }
-            }
             delay(500L)
         }
     }

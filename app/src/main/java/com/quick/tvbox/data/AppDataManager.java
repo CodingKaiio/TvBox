@@ -9,10 +9,6 @@ import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 
 import com.quick.tvbox.base.App;
-import com.quick.tvbox.util.FileUtils;
-
-import java.io.File;
-import java.io.IOException;
 
 
 /**
@@ -120,58 +116,27 @@ public class AppDataManager {
         return DB_NAME + ".v" + DB_FILE_VERSION + ".db";
     }
 
-    public static AppDataBase get() {
+    public static synchronized AppDataBase get() {
         if (manager == null) {
             throw new RuntimeException("AppDataManager is no init");
         }
-        if (dbInstance == null)
-            dbInstance = Room.databaseBuilder(App.getInstance(), AppDataBase.class, dbPath())
-                    .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
-                    .addMigrations(MIGRATION_1_2)
-                    .addMigrations(MIGRATION_2_3)
-                    .addMigrations(MIGRATION_3_4)
+        if (dbInstance == null) {
+            dbInstance = builder(dbPath())
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigrationOnDowngrade()
-                    .addCallback(new RoomDatabase.Callback() {
-                        @Override
-                        public void onCreate(@NonNull SupportSQLiteDatabase db) {
-                            super.onCreate(db);
-//                        LOG.i("数据库第一次创建成功");
-                        }
-
-                        @Override
-                        public void onOpen(@NonNull SupportSQLiteDatabase db) {
-                            super.onOpen(db);
-//                        LOG.i("数据库打开成功");
-                        }
-                    }).allowMainThreadQueries()//可以在主线程操作
+                    .allowMainThreadQueries()
                     .build();
+        }
         return dbInstance;
     }
 
-    public static boolean backup(File path) throws IOException {
-        if (dbInstance != null && dbInstance.isOpen()) {
-            dbInstance.close();
-        }
-        File db = App.getInstance().getDatabasePath(dbPath());
-        if (db.exists()) {
-            FileUtils.copyFile(db, path);
-            return true;
-        } else {
-            return false;
-        }
+    private static RoomDatabase.Builder<AppDataBase> builder(String name) {
+        return Room.databaseBuilder(App.getInstance(), AppDataBase.class, name)
+                .setJournalMode(RoomDatabase.JournalMode.TRUNCATE);
     }
 
-    public static boolean restore(File path) throws IOException {
-        if (dbInstance != null && dbInstance.isOpen()) {
-            dbInstance.close();
-        }
-        File db = App.getInstance().getDatabasePath(dbPath());
-        if (db.exists()) {
-            db.delete();
-        }
-        if (!db.getParentFile().exists())
-            db.getParentFile().mkdirs();
-        FileUtils.copyFile(path, db);
-        return true;
+    // 备份只关闭独立快照，不替换正在被 DAO、Flow 和下载服务持有的数据库。
+    static AppDataBase createSnapshot(String name) {
+        return builder(name).build();
     }
 }

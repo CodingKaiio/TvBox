@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -65,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -80,19 +82,12 @@ import com.quick.tvbox.R
 import com.quick.tvbox.api.ApiConfig
 import com.quick.tvbox.bean.AbsXml
 import com.quick.tvbox.bean.Movie
-import com.quick.tvbox.bean.ParseBean
 import com.quick.tvbox.bean.VodInfo
-import com.quick.tvbox.cache.CacheManager
 import com.quick.tvbox.cache.RoomDataManger
-import com.quick.tvbox.catvod.crawler.JsLoader
 import com.quick.tvbox.data.AppDataManager
-import com.quick.tvbox.event.AppEvent
-import com.quick.tvbox.event.AppEventBus
-import com.quick.tvbox.event.RefreshEvent
 import com.quick.tvbox.player.compose.ComposeVideoPlayer
 import com.quick.tvbox.player.compose.FullscreenVodPlayerContainer
 import com.quick.tvbox.player.engine.ExoPlayerEngine
-import com.quick.tvbox.player.engine.PlayUrlResolver
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
 import com.quick.tvbox.ui.compose.components.TvFilterChip
@@ -101,15 +96,18 @@ import com.quick.tvbox.ui.compose.image.TvBoxCoilLoader
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.HawkConfig
-import com.quick.tvbox.util.MD5
+import com.quick.tvbox.util.SearchHelper
 import com.quick.tvbox.viewmodel.SourceViewModel
+import com.quick.tvbox.viewmodel.searchSites
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 /**
@@ -146,7 +144,6 @@ fun DetailScreen(
     var detailError by remember { mutableStateOf<String?>(null) }
     var detailRetryTick by remember { mutableIntStateOf(0) }
     var loadingElapsedSec by remember { mutableIntStateOf(0) }
-    var hasDispatchedRequest by remember { mutableStateOf(false) }
 
     val hintTitle = remember { NavSessionStore.pendingVodTitle }
 
@@ -158,13 +155,9 @@ fun DetailScreen(
     var selectedGroupIndex by remember { mutableIntStateOf(0) }
     var reverseOrder by remember { mutableStateOf(false) }
 
-    var showParseSelector by remember { mutableStateOf(false) }
-    var currentParseBean by remember { mutableStateOf<ParseBean?>(null) }
-    var externalSubtitleUrl by remember { mutableStateOf("") }
-    var currentSubtitleCacheKey by remember { mutableStateOf("") }
-    var currentProgressKey by remember { mutableStateOf("") }
     var skipIntroSec by remember { mutableIntStateOf(0) }
     var skipOutroSec by remember { mutableIntStateOf(0) }
+    val playback = remember(engine, activity) { VodPlaybackSession(engine, activity) { skipIntroSec } }
 
     var showDescDialog by remember { mutableStateOf(false) }
     var showQuickSwitchDialog by remember { mutableStateOf(false) }
@@ -193,64 +186,13 @@ fun DetailScreen(
     }
     val isCollected by isCollectedFlow.collectAsState(initial = false)
 
-    // 统一播放地址解析器
-    val resolver = remember {
-        PlayUrlResolver(
-            hostActivityProvider = { activity },
-            onStatus = { tip, isErr ->
-                if (isErr) engine.setErrorStatus(tip)
-                else engine.setResolvingStatus(tip)
-            },
-            onResolved = { media ->
-                showParseSelector = media.showParseSelector
-                currentParseBean = media.currentParse
-                if (media.subtitleUrl.isNotEmpty()) {
-                    externalSubtitleUrl = media.subtitleUrl
-                }
-                engine.setDanmaku(media.danmakuUrl)
-
-                val savedPos = if (currentProgressKey.isNotEmpty()) {
-                    (CacheManager.getCache(MD5.string2MD5(currentProgressKey)) as? Long) ?: 0L
-                } else 0L
-                val startPos = maxOf(savedPos, skipIntroSec * 1000L)
-
-                // 检查是否配置了默认使用外部播放器
-                val preferredPlayType = Hawk.get(HawkConfig.PLAY_TYPE, 2)
-                if (preferredPlayType >= 10 && activity != null) {
-                    PlayUrlResolver.launchExternalPlayer(
-                        activity = activity,
-                        playerType = preferredPlayType,
-                        url = media.url,
-                        title = engine.uiState.value.title,
-                        subtitleUrl = externalSubtitleUrl,
-                        headers = media.headers
-                    )
-                } else {
-                    engine.playMedia(
-                        url = media.url,
-                        headers = media.headers,
-                        startPositionMs = startPos
-                    )
-                }
-            }
-        )
-    }
-
-    // 绑定报错备用队列重试与播完自动连播下一集
-    DisposableEffect(resolver) {
-        engine.onErrorRetryCallback = { _, _ -> resolver.tryNextQueuedVideo() }
-        onDispose {
-            resolver.release()
-            if (Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0) != 1) {
-                engine.stop()
-            }
-        }
-    }
+    fun stopEpisodePlayback() = playback.stop()
 
     fun persistVodRecord(info: VodInfo) {
+        val sourceKey = activeSourceKey
         scope.launch(Dispatchers.IO) {
             try {
-                RoomDataManger.insertVodRecord(activeSourceKey, info)
+                RoomDataManger.insertVodRecord(sourceKey, info)
             } catch (_: Throwable) {
             }
         }
@@ -278,30 +220,15 @@ fun DetailScreen(
             return
         }
 
-        val pKey = "$activeSourceKey${info.id}$flag$globalIdx"
-        val sKey = "$activeSourceKey-${info.id}-$flag-$globalIdx-${ep.name}-subt"
-        currentProgressKey = pKey
-        currentSubtitleCacheKey = sKey
-        externalSubtitleUrl = ""
-        if (resetProgress) {
-            CacheManager.delete(MD5.string2MD5(pKey), 0L)
-        }
-        val title = "${info.name} : ${ep.name ?: "第${globalIdx + 1}集"}"
-        engine.setTitle(title)
-        engine.setResolvingStatus("正在解析 ${ep.name ?: ""}...", title)
-        resolver.resolveVodEpisode(
-            sourceKey = activeSourceKey,
-            playFlag = flag,
-            episodeUrl = ep.url.orEmpty(),
-            progressKey = pKey,
-            subtitleCacheKey = sKey
-        )
+        playback.playEpisode(activeSourceKey, info, flag, globalIdx, resetProgress)
     }
 
     fun playAdjacentEpisode(delta: Int) {
         val info = vodInfo ?: return
-        val list = info.seriesMap?.get(selectedFlag).orEmpty()
-        val nextIdx = selectedEpisodeIndex + delta
+        // 仅浏览其他线路时不应改变当前媒体的连播线路。
+        val flag = info.playFlag.orEmpty()
+        val list = info.seriesMap?.get(flag).orEmpty()
+        val nextIdx = info.getplayIndex() + delta
         if (nextIdx !in list.indices) {
             Toast.makeText(
                 context,
@@ -313,148 +240,103 @@ fun DetailScreen(
             }
             return
         }
-        startEpisodePreviewOrPlay(info, selectedFlag, nextIdx)
+        startEpisodePreviewOrPlay(info, flag, nextIdx)
     }
 
-    LaunchedEffect(vodInfo, selectedFlag, selectedEpisodeIndex) {
-        engine.onCompletionCallback = {
-            playAdjacentEpisode(if (reverseOrder) -1 else 1)
-        }
-    }
-
-    // 定期保存当前选集的毫秒播放进度至 CacheManager 与 Room
-    LaunchedEffect(currentProgressKey) {
-        if (currentProgressKey.isEmpty()) return@LaunchedEffect
-        while (isActive) {
-            delay(3000L)
-            val pos = engine.getCurrentPosition()
-            val dur = engine.getDuration()
-            if (pos > 2000L && dur > 5000L) {
-                CacheManager.save(MD5.string2MD5(currentProgressKey), pos)
+    // 关闭预览时由独立播放页独占引擎；小窗与全屏切换不重绑。
+    DisposableEffect(playback, showPreview) {
+        if (showPreview) {
+            playback.bind(outroSeconds = { skipOutroSec }) {
+                playAdjacentEpisode(if (reverseOrder) -1 else 1)
             }
         }
+        onDispose { playback.release() }
     }
 
-    // 请求详情数据 + 14 秒 UI 级兜底看门狗（彻底杜绝任何爬虫死锁导致永久卡在 Loading）
-    LaunchedEffect(activeSourceKey, activeVodId, detailRetryTick) {
+    // 重试与切站都增加代次。push_agent 重定向只更新有效站点，不重复请求。
+    LaunchedEffect(initialSourceKey, initialVodId, detailRetryTick) {
+        val attempt = detailRetryTick
+        val source = activeSourceKey
+        val id = activeVodId
         isLoadingDetail = true
         detailError = null
         vodInfo = null
         loadingElapsedSec = 0
-        if (activeSourceKey.isEmpty() || activeVodId.isEmpty()) {
-            // 若从 NavSessionStore 直接注入了 VodInfo（例如无源直推）
-            val cached = NavSessionStore.activeVodInfo
-            if (cached != null) {
-                vodInfo = cached
-                isLoadingDetail = false
-            } else {
-                detailError = "无效的影视参数"
-                isLoadingDetail = false
-            }
-        } else {
-            hasDispatchedRequest = true
-            sourceVm.getDetail(activeSourceKey, activeVodId)
-            while (isActive && isLoadingDetail) {
-                delay(1000L)
+        if (source.isEmpty() || id.isEmpty()) {
+            vodInfo = NavSessionStore.activeVodInfo
+            if (vodInfo == null) detailError = "无效的影视参数"
+            isLoadingDetail = false
+            return@LaunchedEffect
+        }
+        val timer = launch {
+            while (isActive) {
+                delay(1000)
                 loadingElapsedSec++
-                if (loadingElapsedSec >= 14 && isLoadingDetail) {
-                    isLoadingDetail = false
-                    detailError = "获取影视详情超时（该站点响应过慢或连接被重置）"
-                    break
-                }
             }
         }
-    }
-
-    // 直接订阅 LiveData Observer，准确捕获失败 null 推送与 vod_id 改写/缺省响应
-    DisposableEffect(sourceVm) {
-        val observer = Observer<AbsXml?> { xml ->
-            if (!hasDispatchedRequest) return@Observer
-            if (xml == null) {
-                if (vodInfo == null) {
-                    isLoadingDetail = false
-                    detailError = "获取影视详情失败（站点连接超时或被重置）"
-                }
-                return@Observer
-            }
-            if (!xml.msg.isNullOrBlank() && xml.msg != "数据列表" && xml.movie?.videoList.isNullOrEmpty()) {
-                isLoadingDetail = false
-                detailError = xml.msg
-                return@Observer
-            }
-            val video: Movie.Video? = xml.movie?.videoList?.firstOrNull()
-            if (video == null) {
-                if (vodInfo == null) {
-                    isLoadingDetail = false
-                    detailError = "该站点未返回影视详情数据"
-                }
-                return@Observer
-            }
-
-            // 对齐原版 DetailActivity：部分爬虫在 detailContent 中不回填或改写 vod_id，以及 push_agent 会重定向 sourceKey
-            video.id = activeVodId
-            if (video.name.isNullOrBlank()) {
-                video.name = hintTitle.ifBlank { "未知影视" }
-            }
-            val resolvedSourceKey = video.sourceKey?.takeIf { it.isNotEmpty() } ?: activeSourceKey
-            if (resolvedSourceKey != activeSourceKey) {
-                activeSourceKey = resolvedSourceKey
-            }
-            val targetVodId = activeVodId
-
-            scope.launch {
-                val built = withContext(Dispatchers.IO) {
-                    val saved = RoomDataManger.getVodInfo(resolvedSourceKey, targetVodId)
-                    val info = VodInfo()
-                    info.setVideo(video)
-                    info.sourceKey = resolvedSourceKey
-                    if (saved != null) {
-                        if (!saved.playFlag.isNullOrEmpty() && info.seriesMap?.containsKey(saved.playFlag) == true) {
-                            info.playFlag = saved.playFlag
-                            val savedGlobal = saved.getplayIndex()
-                            val size = info.seriesMap[saved.playFlag]?.size ?: 0
-                            if (savedGlobal in 0 until size) {
-                                info.playGroupCount = 20
-                                info.playGroup = savedGlobal / 20
-                                info.playIndex = savedGlobal % 20
-                            }
-                        }
-                        info.playerCfg = saved.playerCfg
-                        info.reverseSort = saved.reverseSort
-                    }
-                    if (info.playFlag.isNullOrEmpty()) {
-                        info.playFlag = info.seriesFlags?.firstOrNull()?.name.orEmpty()
-                    }
-                    if (info.playGroupCount <= 0) info.playGroupCount = 20
-                    info
-                }
-
+        try {
+            val xml = withTimeout(14_000L) {
+                val request = sourceVm.getDetail(source, id)
+                val result = CompletableDeferred<AbsXml?>()
+                val observer = Observer<AbsXml?> { result.complete(it) }
+                request.observeForever(observer)
                 try {
-                    if (!built.playerCfg.isNullOrEmpty()) {
-                        val cfg = JSONObject(built.playerCfg)
-                        skipIntroSec = cfg.optInt("st", 0)
-                        skipOutroSec = cfg.optInt("et", 0)
-                    }
-                } catch (_: Throwable) {
-                }
-
-                vodInfo = built
-                reverseOrder = built.reverseSort
-                selectedFlag = built.playFlag.orEmpty()
-                val initIdx = built.getplayIndex().coerceAtLeast(0)
-                selectedEpisodeIndex = initIdx
-                selectedGroupIndex = initIdx / 20
-                detailError = null
-                isLoadingDetail = false
-
-                if (showPreview && !built.isSeriesEmpty) {
-                    startEpisodePreviewOrPlay(built, selectedFlag, initIdx)
+                    result.await()
+                } finally {
+                    request.removeObserver(observer)
+                    sourceVm.cancelDetail(request)
                 }
             }
-        }
-        sourceVm.detailResult.observeForever(observer)
-        onDispose {
-            sourceVm.detailResult.removeObserver(observer)
+            if (attempt != detailRetryTick) return@LaunchedEffect
+            val video = xml?.movie?.videoList?.firstOrNull()
+            if (video == null) {
+                detailError = xml?.msg?.takeIf { it.isNotBlank() && it != "数据列表" }
+                    ?: if (xml == null) "获取影视详情失败，请重试或换源" else "该站点未返回影视详情数据"
+                return@LaunchedEffect
+            }
+            video.id = id
+            if (video.name.isNullOrBlank()) video.name = hintTitle.ifBlank { "未知影视" }
+            val resolvedSourceKey = video.sourceKey?.takeIf { it.isNotEmpty() } ?: source
+            val built = withContext(Dispatchers.IO) {
+                val info = VodInfo().apply {
+                    setVideo(video)
+                    sourceKey = resolvedSourceKey
+                    playGroupCount = 20
+                }
+                RoomDataManger.getVodInfo(resolvedSourceKey, id)?.let { saved ->
+                    val size = info.seriesMap?.get(saved.playFlag)?.size ?: 0
+                    if (size > 0) {
+                        info.playFlag = saved.playFlag
+                        val index = saved.getplayIndex().takeIf { it in 0 until size } ?: 0
+                        info.playGroup = index / 20
+                        info.playIndex = index % 20
+                    }
+                    info.playerCfg = saved.playerCfg
+                    info.reverseSort = saved.reverseSort
+                }
+                if (info.playFlag.isNullOrEmpty()) info.playFlag = info.seriesFlags?.firstOrNull()?.name.orEmpty()
+                info
+            }
+            if (attempt != detailRetryTick) return@LaunchedEffect
+            val cfg = runCatching { JSONObject(built.playerCfg.orEmpty()) }.getOrNull()
+            skipIntroSec = cfg?.optInt("st", 0) ?: 0
+            skipOutroSec = cfg?.optInt("et", 0) ?: 0
+            activeSourceKey = resolvedSourceKey
+            vodInfo = built
+            reverseOrder = built.reverseSort
+            selectedFlag = built.playFlag.orEmpty()
+            selectedEpisodeIndex = built.getplayIndex().coerceAtLeast(0)
+            selectedGroupIndex = selectedEpisodeIndex / 20
+            if (showPreview && !built.isSeriesEmpty) startEpisodePreviewOrPlay(built, selectedFlag, selectedEpisodeIndex)
+        } catch (_: TimeoutCancellationException) {
+            detailError = "获取影视详情超时，请重试或换源"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            detailError = "无法加载本片信息，请重试或换源"
+        } finally {
+            timer.cancel()
+            if (attempt == detailRetryTick) isLoadingDetail = false
         }
     }
 
@@ -471,10 +353,10 @@ fun DetailScreen(
         FullscreenVodPlayerContainer(
             engine = engine,
             vodInfo = vodInfo,
-            showParseSelector = showParseSelector,
-            currentParse = currentParseBean,
-            externalSubtitlePath = externalSubtitleUrl,
-            subtitleCacheKey = currentSubtitleCacheKey,
+            showParseSelector = playback.showParseSelector,
+            currentParse = playback.currentParse,
+            externalSubtitlePath = playback.externalSubtitleUrl,
+            subtitleCacheKey = playback.subtitleCacheKey,
             skipIntroSec = skipIntroSec,
             skipOutroSec = skipOutroSec,
             isEmbeddedInDetail = true,
@@ -484,10 +366,10 @@ fun DetailScreen(
             onPlayNext = { playAdjacentEpisode(if (reverseOrder) -1 else 1) },
             onPlayPrev = { playAdjacentEpisode(if (reverseOrder) 1 else -1) },
             onReplay = {
-                vodInfo?.let { startEpisodePreviewOrPlay(it, selectedFlag, selectedEpisodeIndex, resetProgress = true) }
+                vodInfo?.let { startEpisodePreviewOrPlay(it, it.playFlag.orEmpty(), it.getplayIndex(), resetProgress = true) }
             },
-            onSwitchParse = { pb -> resolver.switchParseBean(pb) },
-            onExternalSubtitleSelected = { path -> externalSubtitleUrl = path },
+            onSwitchParse = playback::switchParse,
+            onExternalSubtitleSelected = { path -> playback.externalSubtitleUrl = path },
             onUpdateSkipConfig = { intro, outro ->
                 skipIntroSec = intro
                 skipOutroSec = outro
@@ -658,8 +540,8 @@ fun DetailScreen(
                             ComposeVideoPlayer(
                                 engine = engine,
                                 enableTouchGestures = false,
-                                externalSubtitlePath = externalSubtitleUrl,
-                                subtitleCacheKey = currentSubtitleCacheKey,
+                                externalSubtitlePath = playback.externalSubtitleUrl,
+                                subtitleCacheKey = playback.subtitleCacheKey,
                                 onSingleTap = { isFullscreen = true },
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -819,59 +701,31 @@ fun DetailScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // 手机快捷操作栏（高频优先）
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            item {
-                                TvActionButton(
-                                    text = if (showPreview) "全屏播放" else "立即播放",
-                                    icon = if (showPreview) Icons.Default.Fullscreen else Icons.Default.PlayArrow,
-                                    isPrimaryHero = true,
-                                    compact = true,
-                                    onClick = {
-                                        if (showPreview) isFullscreen = true
-                                        else startEpisodePreviewOrPlay(info, selectedFlag, selectedEpisodeIndex)
-                                    }
-                                )
+                        // 窄屏也能一眼看到换源和投屏，无需猜测还有横向滚动内容。
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            MobileDetailAction(
+                                if (showPreview) "全屏播放" else "立即播放",
+                                if (showPreview) Icons.Default.Fullscreen else Icons.Default.PlayArrow, primary = true
+                            ) {
+                                if (showPreview) isFullscreen = true
+                                else startEpisodePreviewOrPlay(info, selectedFlag, selectedEpisodeIndex)
                             }
-                            item {
-                                TvActionButton(
-                                    text = if (isCollected) "已收藏" else "收藏",
-                                    icon = if (isCollected) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                    selected = isCollected,
-                                    compact = true,
-                                    onClick = {
-                                        scope.launch(Dispatchers.IO) {
-                                            if (isCollected) RoomDataManger.deleteVodCollect(activeSourceKey, info)
-                                            else RoomDataManger.insertVodCollect(activeSourceKey, info)
-                                        }
-                                    }
-                                )
+                            MobileDetailAction(
+                                if (isCollected) "已收藏" else "收藏",
+                                if (isCollected) Icons.Default.Favorite else Icons.Default.FavoriteBorder, selected = isCollected
+                            ) {
+                                val site = activeSourceKey
+                                val remove = isCollected
+                                scope.launch(Dispatchers.IO) {
+                                    if (remove) RoomDataManger.deleteVodCollect(site, info)
+                                    else RoomDataManger.insertVodCollect(site, info)
+                                }
                             }
-                            item {
-                                TvActionButton(
-                                    text = downloadBtnLabel,
-                                    icon = Icons.Default.Download,
-                                    selected = vodDownloadTasks.isNotEmpty(),
-                                    compact = true,
-                                    onClick = { showDownloadDialog = true }
-                                )
+                            MobileDetailAction("离线缓存", Icons.Default.Download, selected = vodDownloadTasks.isNotEmpty()) {
+                                showDownloadDialog = true
                             }
-                            item {
-                                TvActionButton(
-                                    text = "换源",
-                                    icon = Icons.Default.SwapHoriz,
-                                    compact = true,
-                                    onClick = { showQuickSwitchDialog = true }
-                                )
-                            }
-                            item {
-                                TvActionButton(
-                                    text = "投屏",
-                                    icon = Icons.Default.Cast,
-                                    compact = true,
-                                    onClick = { showPushDialog = true }
-                                )
-                            }
+                            MobileDetailAction("换源", Icons.Default.SwapHoriz) { showQuickSwitchDialog = true }
+                            MobileDetailAction("投屏", Icons.Default.Cast) { showPushDialog = true }
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
@@ -994,8 +848,8 @@ fun DetailScreen(
                                     ComposeVideoPlayer(
                                         engine = engine,
                                         enableTouchGestures = false,
-                                        externalSubtitlePath = externalSubtitleUrl,
-                                        subtitleCacheKey = currentSubtitleCacheKey,
+                                        externalSubtitlePath = playback.externalSubtitleUrl,
+                                        subtitleCacheKey = playback.subtitleCacheKey,
                                         onSingleTap = { isFullscreen = true },
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -1393,6 +1247,7 @@ fun DetailScreen(
             currentSourceKey = activeSourceKey,
             onSwitchTarget = { newSourceKey, newVodId ->
                 showQuickSwitchDialog = false
+                stopEpisodePlayback()
                 activeSourceKey = newSourceKey
                 activeVodId = newVodId
                 detailRetryTick++
@@ -1476,6 +1331,24 @@ fun DetailScreen(
 }
 
 @Composable
+private fun RowScope.MobileDetailAction(
+    label: String, icon: ImageVector, primary: Boolean = false, selected: Boolean = false, onClick: () -> Unit
+) {
+    val palette = com.quick.tvbox.ui.compose.theme.LocalTvBoxPalette.current
+    TvFocusableSurface(
+        modifier = Modifier.weight(if (primary) 1.2f else 1f).height(54.dp),
+        selected = selected, onClick = onClick,
+        defaultBg = if (primary) palette.primary else Color.Transparent, focusBorderWidth = 0.dp
+    ) { focused ->
+        val tint = if (focused || primary) palette.onPrimary else Color.White
+        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+            Text(label, color = tint, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
 private fun QuickSourceSwitchDialog(
     keyword: String,
     currentSourceKey: String,
@@ -1485,48 +1358,19 @@ private fun QuickSourceSwitchDialog(
     val results = remember { mutableStateListOf<Movie.Video>() }
     var searchingCount by remember { mutableIntStateOf(0) }
     val vm: SourceViewModel = viewModel()
-
-    DisposableEffect(Unit) {
-        onDispose {
-            try {
-                OkGo.getInstance().cancelTag("search")
-                JsLoader.stopAll()
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        AppEventBus.events.collect { ev ->
-            if (ev is AppEvent.Refresh && ev.type == RefreshEvent.TYPE_QUICK_SEARCH_RESULT) {
-                val xml = ev.obj as? AbsXml
-                xml?.movie?.videoList?.forEach { v ->
-                    if (!v.id.isNullOrEmpty() && v.sourceKey != currentSourceKey) {
-                        results.add(v)
-                    }
-                }
-                if (searchingCount > 0) searchingCount--
-            }
-        }
-    }
-
-    LaunchedEffect(keyword) {
+    val config = ApiConfig.get()
+    LaunchedEffect(config, keyword, currentSourceKey) {
         results.clear()
+        searchingCount = 0
         if (keyword.isBlank()) return@LaunchedEffect
-        val sources = ApiConfig.get().sourceBeanList
-            ?.filter { it.isQuickSearch && it.isSearchable && it.key != currentSourceKey }
-            .orEmpty()
+        val checked = SearchHelper.getSourcesForSearch().orEmpty()
+        val sources = config.sourceBeanList.filter {
+            it.isQuickSearch && it.isSearchable && it.key != currentSourceKey && checked.containsKey(it.key)
+        }
         searchingCount = sources.size
-        val sem = Semaphore(4)
-        sources.forEach { sb ->
-            launch(Dispatchers.IO) {
-                sem.withPermit {
-                    try {
-                        vm.getQuickSearch(sb.key, keyword)
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
+        vm.searchSites(config, sources.map { it.key }, keyword, quick = true) { _, videos ->
+            results.addAll(videos.orEmpty())
+            searchingCount--
         }
     }
 

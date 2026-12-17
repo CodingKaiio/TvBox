@@ -3,27 +3,22 @@ package com.quick.tvbox.util;
 import android.webkit.WebResourceResponse;
 
 import java.io.ByteArrayInputStream;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class AdBlocker {
-    private static final List<String> AD_HOSTS = new ArrayList<>();
+    // 切订阅时一次发布完整快照，不打断后台已有的下载或嗅探遍历。
+    private static volatile String[] hosts = new String[0];
 
-    public static void clear() {
-        AD_HOSTS.clear();
-    }
-
-    public static boolean isEmpty() {
-        return AD_HOSTS.isEmpty();
-    }
-
-    public static void addAdHost(String host) {
-        AD_HOSTS.add(host);
+    public static void replaceHosts(List<String> rules) {
+        String[] next = new String[rules.size()];
+        for (int i = 0; i < next.length; i++) next[i] = rules.get(i).toLowerCase(Locale.ROOT);
+        hosts = next;
     }
 
     public static boolean isAd(String url) {
-        url = url.toLowerCase();
-        for (String adHost : AD_HOSTS) {
+        url = url.toLowerCase(Locale.ROOT);
+        for (String adHost : hosts) {
             if (url.contains(adHost)) {
                 return true;
             }

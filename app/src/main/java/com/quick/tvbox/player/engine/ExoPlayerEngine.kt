@@ -18,14 +18,25 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.orhanobut.hawk.Hawk
 import com.quick.tvbox.base.App
+import com.quick.tvbox.cache.CacheManager
 import com.quick.tvbox.player.exo.ExoTrackNameProvider
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.HawkUtils
+import com.quick.tvbox.util.LOG
+import com.quick.tvbox.util.MD5
 import com.quick.tvbox.util.PlayerHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 @Immutable
@@ -103,22 +114,140 @@ class ExoPlayerEngine(context: Context) {
     )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
-    var onCompletionCallback: (() -> Unit)? = null
-    var onErrorRetryCallback: ((Int, String) -> Boolean)? = null
+    private class PlaybackBinding(
+        val owner: Any,
+        val onErrorRetry: () -> Boolean,
+        val onReplaced: (() -> Unit)?,
+        val outroSeconds: () -> Int,
+        val onCompletion: (() -> Unit)?
+    )
+
+    private var binding: PlaybackBinding? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // 进度快照在播放器线程采集，Room 读、写、清除串行执行，快速切回同集也按提交顺序续播。
+    private val progressIo = Dispatchers.IO.limitedParallelism(1)
+    private var pendingLoad: Job? = null
+    private var progressTicker: Job? = null
+    private var installedProgressKey: String? = null
+    private var completionDelivered = false
+
+    fun ownsPlayback(owner: Any): Boolean = binding?.owner === owner
+
+    fun bindPlayback(
+        owner: Any,
+        onErrorRetry: () -> Boolean,
+        onReplaced: (() -> Unit)? = null,
+        outroSeconds: () -> Int = { 0 },
+        onCompletion: (() -> Unit)? = null
+    ) {
+        if (!ownsPlayback(owner)) {
+            stop()
+            // 导航动画可能使旧页稍后才 dispose，不能让其解析结果更新全局代理。
+            binding?.onReplaced?.invoke()
+        }
+        binding = PlaybackBinding(owner, onErrorRetry, onReplaced, outroSeconds, onCompletion)
+    }
+
+    /** 只允许所有者解绑；返回是否应同时停止该页使用的全局 P2P 资源。 */
+    fun unbindPlayback(owner: Any): Boolean {
+        if (!ownsPlayback(owner)) return false
+        binding = null
+        if (Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0) == 1 &&
+            exoPlayer?.playWhenReady == true && (uiState.value.isPrepared || uiState.value.isBuffering) &&
+            !uiState.value.isEnded && uiState.value.errorMsg == null
+        ) {
+            saveProgress()
+            return false
+        }
+        stop()
+        return true
+    }
+
+    fun playResolved(owner: Any, media: ResolvedPlayMedia, introSeconds: Int, canAutoPlay: () -> Boolean) {
+        if (!ownsPlayback(owner)) return
+        pendingLoad?.cancel()
+        val key = MD5.string2MD5(media.progressKey)
+        pendingLoad = scope.launch {
+            val saved = withContext(progressIo) {
+                runCatching { CacheManager.getCache(key) as? Long }.onFailure { LOG.e(it) }.getOrNull() ?: 0L
+            }
+            if (!ownsPlayback(owner) || !isActive) return@launch
+            setDanmaku(media.danmakuUrl)
+            playMedia(
+                url = media.url,
+                headers = media.headers,
+                startPositionMs = maxOf(saved, introSeconds * 1000L),
+                progressKey = key,
+                autoPlay = canAutoPlay()
+            )
+        }
+    }
+
+    private fun writeProgress(key: String, position: Long?) {
+        scope.launch(progressIo) {
+            runCatching {
+                if (position == null) CacheManager.delete(key, 0L) else CacheManager.save(key, position)
+            }.onFailure { LOG.e(it) }
+        }
+    }
+
+    fun clearProgress(key: String) = writeProgress(MD5.string2MD5(key), null)
+
+    private fun saveProgress() {
+        val key = installedProgressKey ?: return
+        val state = uiState.value
+        if (!state.isPrepared || !appliedInitialSeek || state.isEnded || completionDelivered || state.errorMsg != null) return
+        val position = getCurrentPosition()
+        if (position > 2000L && getDuration() > 5000L) writeProgress(key, position)
+    }
+
+    private fun completePlayback() {
+        val key = installedProgressKey ?: return
+        if (completionDelivered) return
+        completionDelivered = true
+        writeProgress(key, null)
+        binding?.onCompletion?.invoke()
+    }
+
+    private fun startProgressTicker() {
+        progressTicker?.cancel()
+        val key = installedProgressKey ?: return
+        progressTicker = scope.launch {
+            var ticks = 0
+            while (isActive) {
+                delay(500L)
+                if (key != installedProgressKey || completionDelivered || exoPlayer?.isPlaying != true) break
+                val outroMs = (binding?.outroSeconds?.invoke() ?: 0) * 1000L
+                val duration = getDuration()
+                if (duration > 30_000L && outroMs in 1L until duration && duration - getCurrentPosition() in 1L..outroMs) {
+                    completePlayback()
+                    break
+                }
+                if (++ticks % 6 == 0) saveProgress()
+            }
+        }
+    }
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (exoPlayer?.isPlaying != isPlaying) return
             _uiState.update { it.copy(isPlaying = isPlaying) }
+            if (isPlaying) startProgressTicker() else {
+                progressTicker?.cancel()
+                saveProgress()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            val p = exoPlayer ?: return
+            if (p.playbackState != playbackState || p.currentMediaItem == null) return
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
                     _uiState.update { it.copy(isBuffering = true, errorMsg = null) }
                 }
                 Player.STATE_READY -> {
-                    val p = exoPlayer
-                    if (!appliedInitialSeek && initialSeekPositionMs > 0 && p != null) {
+                    if (uiState.value.isEnded) completionDelivered = false
+                    if (!appliedInitialSeek && initialSeekPositionMs > 0) {
                         val dur = p.duration
                         if (dur <= 0 || initialSeekPositionMs < dur - 2000L) {
                             p.seekTo(initialSeekPositionMs)
@@ -135,13 +264,13 @@ class ExoPlayerEngine(context: Context) {
                             isResolving = false,
                             statusTip = null,
                             errorMsg = null,
-                            isPlaying = p?.playWhenReady == true
+                            isPlaying = p.isPlaying
                         )
                     }
                 }
                 Player.STATE_ENDED -> {
                     _uiState.update { it.copy(isBuffering = false, isPlaying = false, isEnded = true) }
-                    onCompletionCallback?.invoke()
+                    completePlayback()
                 }
                 Player.STATE_IDLE -> {
                     _uiState.update { it.copy(isBuffering = false) }
@@ -167,6 +296,7 @@ class ExoPlayerEngine(context: Context) {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (exoPlayer?.playerError !== error || exoPlayer?.currentMediaItem == null) return
             handlePlaybackError(error)
         }
     }
@@ -226,10 +356,14 @@ class ExoPlayerEngine(context: Context) {
     }
 
     fun setErrorStatus(msg: String) {
+        pendingLoad?.cancel()
+        progressTicker?.cancel()
         _uiState.update {
             it.copy(
                 isResolving = false,
                 isBuffering = false,
+                isPrepared = false,
+                isPlaying = false,
                 statusTip = null,
                 errorMsg = msg
             )
@@ -252,8 +386,14 @@ class ExoPlayerEngine(context: Context) {
         headers: Map<String, String>? = null,
         startPositionMs: Long = 0L,
         speed: Float = savedNormalSpeed,
-        useCache: Boolean = HawkUtils.getIJKCache()
+        useCache: Boolean = HawkUtils.getIJKCache(),
+        progressKey: String? = null,
+        autoPlay: Boolean = true
     ) {
+        saveProgress()
+        progressTicker?.cancel()
+        installedProgressKey = null
+        completionDelivered = false
         val player = getOrCreatePlayer()
         currentHeaders = headers
         retriedCount = 0
@@ -264,6 +404,7 @@ class ExoPlayerEngine(context: Context) {
         _uiState.update {
             it.copy(
                 currentUrl = url,
+                isPlaying = false,
                 isBuffering = true,
                 isPrepared = false,
                 isEnded = false,
@@ -276,18 +417,25 @@ class ExoPlayerEngine(context: Context) {
             )
         }
 
-        val source = MediaCacheManager.createMediaSource(
-            context = appContext,
-            rawUrl = url,
-            headers = headers,
-            useCache = useCache
-        )
         player.stop()
         player.clearMediaItems()
-        player.playbackParameters = PlaybackParameters(speed)
-        player.setMediaSource(source)
-        player.prepare()
-        player.playWhenReady = true
+        try {
+            val source = MediaCacheManager.createMediaSource(
+                context = appContext,
+                rawUrl = url,
+                headers = headers,
+                useCache = useCache
+            )
+            player.playbackParameters = PlaybackParameters(speed)
+            player.setMediaSource(source)
+            // 只有实际装入媒体后才允许此键生效；保存还需等待 READY 和首次定位完成。
+            installedProgressKey = progressKey
+            player.playWhenReady = autoPlay
+            player.prepare()
+        } catch (e: Exception) {
+            installedProgressKey = null
+            setErrorStatus("播放出错：${PlayerHelper.getRootCauseMessage(e)}")
+        }
     }
 
     private fun handlePlaybackError(error: PlaybackException) {
@@ -297,6 +445,15 @@ class ExoPlayerEngine(context: Context) {
             return
         }
         val player = exoPlayer ?: return
+
+        // 内核重试不能把重置后的 0 位置当作进度，已播到的位置要随新媒体源重新定位。
+        saveProgress()
+        progressTicker?.cancel()
+        if (installedProgressKey != null && uiState.value.isPrepared) {
+            initialSeekPositionMs = getCurrentPosition()
+        }
+        appliedInitialSeek = initialSeekPositionMs == 0L
+        _uiState.update { it.copy(isPrepared = false, isPlaying = false, isBuffering = true) }
 
         val proxyConfig = Hawk.get(HawkConfig.PROXY_SERVER, "").trim()
         if (proxyConfig.isEmpty()) {
@@ -311,7 +468,6 @@ class ExoPlayerEngine(context: Context) {
                 )
                 player.setMediaSource(fallbackSource)
                 player.prepare()
-                player.playWhenReady = true
                 return
             }
         } else {
@@ -321,7 +477,7 @@ class ExoPlayerEngine(context: Context) {
                 val host = parts[0]
                 val port = parts.getOrNull(1)?.toIntOrNull()
                 retriedCount++
-                if (host.isNotEmpty() && port != null) {
+                if (host.isNotEmpty() && port != null && port in 1..65535) {
                     val proxySource = MediaCacheManager.createMediaSource(
                         context = appContext,
                         rawUrl = url,
@@ -332,14 +488,13 @@ class ExoPlayerEngine(context: Context) {
                     )
                     player.setMediaSource(proxySource)
                     player.prepare()
-                    player.playWhenReady = true
                     return
                 }
             }
         }
 
         val rootMsg = PlayerHelper.getRootCauseMessage(error)
-        val handledByResolver = onErrorRetryCallback?.invoke(error.errorCode, rootMsg) == true
+        val handledByResolver = binding?.onErrorRetry?.invoke() == true
         if (!handledByResolver) {
             setErrorStatus("播放出错：$rootMsg")
         }
@@ -457,11 +612,11 @@ class ExoPlayerEngine(context: Context) {
     }
 
     fun cycleRendererAndReload() {
-        val pos = getCurrentPosition()
+        val pos = if (appliedInitialSeek) getCurrentPosition() else initialSeekPositionMs
         val url = _uiState.value.currentUrl
         HawkUtils.nextExoRenderer()
         if (url.isNotEmpty()) {
-            playMedia(url, currentHeaders, startPositionMs = pos, speed = savedNormalSpeed)
+            playMedia(url, currentHeaders, startPositionMs = pos, speed = savedNormalSpeed, progressKey = installedProgressKey)
         }
     }
 
@@ -494,6 +649,13 @@ class ExoPlayerEngine(context: Context) {
     }
 
     fun stop() {
+        pendingLoad?.cancel()
+        pendingLoad = null
+        progressTicker?.cancel()
+        progressTicker = null
+        saveProgress()
+        installedProgressKey = null
+        currentHeaders = null
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         _uiState.update {
@@ -501,6 +663,10 @@ class ExoPlayerEngine(context: Context) {
                 isPlaying = false,
                 isBuffering = false,
                 isPrepared = false,
+                isEnded = false,
+                isResolving = false,
+                statusTip = null,
+                errorMsg = null,
                 currentUrl = "",
                 internalCueText = "",
                 hasDanmu = false,
@@ -510,6 +676,9 @@ class ExoPlayerEngine(context: Context) {
     }
 
     fun release() {
+        binding?.onReplaced?.invoke()
+        binding = null
+        stop()
         exoPlayer?.removeListener(listener)
         exoPlayer?.release()
         exoPlayer = null

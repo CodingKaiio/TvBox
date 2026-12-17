@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
@@ -39,6 +43,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -51,6 +56,7 @@ import com.quick.tvbox.download.OfflineDownloadManager
 import com.quick.tvbox.event.AppEvent
 import com.quick.tvbox.event.AppEventBus
 import com.quick.tvbox.event.RefreshEvent
+import com.quick.tvbox.ui.compose.dialogs.SubscriptionDialogs
 import com.quick.tvbox.ui.compose.screens.AppsScreen
 import com.quick.tvbox.ui.compose.screens.CollectScreen
 import com.quick.tvbox.ui.compose.screens.DetailScreen
@@ -67,6 +73,7 @@ import com.quick.tvbox.ui.compose.screens.SettingScreen
 import com.quick.tvbox.ui.compose.screens.VodPlayScreen
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.ui.compose.theme.LocalTvBoxPalette
+import com.quick.tvbox.viewmodel.SubscriptionViewModel
 
 private data class MobileBottomTabItem(
     val label: String,
@@ -90,12 +97,14 @@ private val MOBILE_BOTTOM_TABS = listOf(
  * - 全局监听 9978 / 12345 双端口远程投屏推送事件（TYPE_PUSH_URL），在任意页面收到投屏链接立刻平滑拉起播放器；
  * - 手机竖屏版（LocalIsMobile == true）自动注入顶部状态栏安全区与底部 5 Tab 导航栏（首页 / 搜索 / 直播 / 缓存 / 我的），进入横屏全屏播放页时自动隐藏导航栏与安全区。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppNavHost(
     navController: NavHostController
 ) {
     val isMobile = LocalIsMobile.current
     val palette = LocalTvBoxPalette.current
+    val subscriptions: SubscriptionViewModel = viewModel()
 
     // 启动初始化离线下载引擎（自动恢复上次未完成的活跃状态）
     LaunchedEffect(Unit) {
@@ -104,6 +113,11 @@ fun AppNavHost(
 
     LaunchedEffect(navController) {
         AppEventBus.events.collect { ev ->
+            if (ev is AppEvent.Refresh && ev.type == RefreshEvent.TYPE_API_URL_CHANGE &&
+                navController.currentDestination?.route in setOf(AppRoutes.HOME, AppRoutes.SETTINGS, AppRoutes.MOBILE_MINE)) {
+                val url = (ev.obj as? String)?.trim().orEmpty()
+                if (url.isNotEmpty()) subscriptions.load(url)
+            }
             if (ev is AppEvent.Refresh && ev.type == RefreshEvent.TYPE_PUSH_URL) {
                 val pushUrl = (ev.obj as? String)?.trim().orEmpty()
                 if (pushUrl.isNotEmpty()) {
@@ -153,7 +167,9 @@ fun AppNavHost(
                 .weight(1f)
                 .fillMaxWidth()
                 .then(
-                    if (isMobile && !isFullscreenVideoRoute) {
+                    if (showMobileBottomBar || (isMobile && currentRoute == AppRoutes.SETTINGS)) {
+                        Modifier.windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
+                    } else if (isMobile && !isFullscreenVideoRoute) {
                         Modifier.statusBarsPadding()
                     } else {
                         Modifier
@@ -177,6 +193,7 @@ fun AppNavHost(
             ) {
                 composable(route = AppRoutes.HOME) {
                     HomeScreen(
+                        subscriptions = subscriptions,
                         onNavigateDetail = { sk, id ->
                             navController.navigate(AppRoutes.detail(sk, id))
                         },
@@ -250,6 +267,8 @@ fun AppNavHost(
 
                 composable(route = AppRoutes.LIVE) {
                     LivePlayScreen(
+                        config = subscriptions.config,
+                        onConfigure = { navController.navigate(AppRoutes.SETTINGS) { launchSingleTop = true } },
                         onBack = { navController.popBackStack() }
                     )
                 }
@@ -262,6 +281,7 @@ fun AppNavHost(
                 ) { backStackEntry ->
                     val q = backStackEntry.arguments?.getString("query").orEmpty()
                     SearchScreen(
+                        config = subscriptions.config,
                         initialQuery = q,
                         showBackButton = !(isMobile && q.isEmpty()),
                         onNavigateDetail = { sk, id ->
@@ -282,6 +302,7 @@ fun AppNavHost(
                 ) { backStackEntry ->
                     val kw = backStackEntry.arguments?.getString("keyword").orEmpty()
                     FastSearchScreen(
+                        config = subscriptions.config,
                         initialKeyword = kw,
                         onNavigateDetail = { sk, id ->
                             navController.navigate(AppRoutes.detail(sk, id))
@@ -302,6 +323,7 @@ fun AppNavHost(
 
                 composable(route = AppRoutes.MOBILE_MINE) {
                     MobileMineScreen(
+                        subscriptions = subscriptions,
                         onNavigateDetail = { sk, id ->
                             navController.navigate(AppRoutes.detail(sk, id))
                         },
@@ -370,6 +392,8 @@ fun AppNavHost(
 
                 composable(route = AppRoutes.SETTINGS) {
                     SettingScreen(
+                        subscriptions = subscriptions,
+                        configureLive = remember { navController.previousBackStackEntry?.destination?.route == AppRoutes.LIVE },
                         onBack = { navController.popBackStack() }
                     )
                 }
@@ -385,6 +409,7 @@ fun AppNavHost(
             )
         }
     }
+    SubscriptionDialogs(subscriptions)
 }
 
 @Composable

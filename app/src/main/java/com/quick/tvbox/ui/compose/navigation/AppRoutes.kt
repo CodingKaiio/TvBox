@@ -1,7 +1,6 @@
 package com.quick.tvbox.ui.compose.navigation
 
 import android.net.Uri
-import com.quick.tvbox.bean.Movie
 import com.quick.tvbox.bean.VodInfo
 
 object AppRoutes {
@@ -62,18 +61,6 @@ object NavSessionStore {
 
     @Volatile
     var pendingVodPic: String = ""
-
-    @Volatile
-    var cachedSearchQuery: String = ""
-
-    @Volatile
-    var cachedSearchResults: List<Movie.Video> = emptyList()
-
-    @Volatile
-    var cachedFastSearchWord: String = ""
-
-    @Volatile
-    var cachedFastSearchHits: List<Movie.Video> = emptyList()
 
     fun prepareDetailHint(title: String?, pic: String?) {
         pendingVodTitle = title?.trim().orEmpty()

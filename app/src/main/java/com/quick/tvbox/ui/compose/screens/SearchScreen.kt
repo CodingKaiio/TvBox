@@ -41,12 +41,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,17 +63,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.gson.Gson
 import com.google.gson.JsonObject
-import com.lzy.okgo.OkGo
 import com.orhanobut.hawk.Hawk
 import com.quick.tvbox.api.ApiConfig
-import com.quick.tvbox.bean.AbsXml
 import com.quick.tvbox.bean.Movie
 import com.quick.tvbox.cache.SearchHistory
-import com.quick.tvbox.catvod.crawler.JsLoader
 import com.quick.tvbox.data.AppDataManager
 import com.quick.tvbox.event.AppEvent
 import com.quick.tvbox.event.AppEventBus
-import com.quick.tvbox.event.RefreshEvent
 import com.quick.tvbox.event.ServerEvent
 import com.quick.tvbox.server.ControlManager
 import com.quick.tvbox.ui.compose.components.MediaPosterCard
@@ -88,13 +82,10 @@ import com.quick.tvbox.ui.compose.navigation.NavSessionStore
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.SearchHelper
-import com.quick.tvbox.viewmodel.SourceViewModel
+import com.quick.tvbox.viewmodel.SearchViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 private val KEYBOARD_KEYS = listOf(
     "A", "B", "C", "D", "E", "F",
@@ -116,22 +107,29 @@ fun SearchScreen(
     showBackButton: Boolean = true,
     onNavigateDetail: (sourceKey: String, vodId: String) -> Unit,
     onNavigateFastSearch: (keyword: String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    config: ApiConfig = ApiConfig.get()
 ) {
     val isMobile = LocalIsMobile.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val vm: SourceViewModel = viewModel()
+    val vm: SearchViewModel = viewModel()
     val scope = rememberCoroutineScope()
 
     var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
-    var activeSearchedWord by rememberSaveable { mutableStateOf("") }
+    var activeSearchedWord by rememberSaveable(initialQuery) { mutableStateOf("") }
+    var initialSearchPending by rememberSaveable(initialQuery) { mutableStateOf(initialQuery.isNotBlank()) }
+    var requestId by rememberSaveable(initialQuery) { mutableIntStateOf(0) }
+    var keyboardWord by remember { mutableStateOf<String?>(null) }
     var isPosterView by remember { mutableStateOf(Hawk.get(HawkConfig.SEARCH_VIEW, 1) == 1) }
     var showQrDialog by remember { mutableStateOf(false) }
     var showSourcesDialog by remember { mutableStateOf(false) }
 
-    val searchResults = remember { mutableStateListOf<Movie.Video>() }
-    var pendingSiteCount by remember { mutableIntStateOf(0) }
-    var searchJob by remember { mutableStateOf<Job?>(null) }
+    val session = remember(config, activeSearchedWord, requestId) {
+        vm.session(config, activeSearchedWord, quick = false, requestId = requestId)
+    }
+    val searchResults = session.hits
+    val pendingSiteCount = session.remaining
+    LaunchedEffect(session) { vm.resumeSearch(session) }
 
     val historyFlow = remember { AppDataManager.get().searchDao.observeAll() }
     val searchHistories by historyFlow.collectAsState(initial = emptyList())
@@ -148,43 +146,24 @@ fun SearchScreen(
         }
     }
 
-    fun cancelActiveSearchRequests() {
-        searchJob?.cancel()
-        searchJob = null
-        pendingSiteCount = 0
-        try {
-            OkGo.getInstance().cancelTag("search")
-            JsLoader.stopAll()
-        } catch (_: Throwable) {
-        }
-        if (activeSearchedWord.isNotEmpty() && searchResults.isNotEmpty()) {
-            NavSessionStore.cachedSearchQuery = activeSearchedWord
-            NavSessionStore.cachedSearchResults = searchResults.toList()
-        }
+    fun updateInput(value: String, autoSearch: Boolean = false) {
+        query = value
+        keyboardWord = value.takeIf { autoSearch && it.isNotBlank() }
+        if (value.isBlank()) activeSearchedWord = ""
     }
 
     fun openDetailFromSearch(vod: Movie.Video) {
-        cancelActiveSearchRequests()
         NavSessionStore.prepareDetailHint(vod.name, vod.pic)
         onNavigateDetail(vod.sourceKey.orEmpty(), vod.id.orEmpty())
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            cancelActiveSearchRequests()
-        }
     }
 
     fun triggerSearch(word: String) {
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
         keyboardController?.hide()
-        query = trimmed
+        updateInput(trimmed)
         activeSearchedWord = trimmed
-        cancelActiveSearchRequests()
-        searchResults.clear()
-        NavSessionStore.cachedSearchQuery = trimmed
-        NavSessionStore.cachedSearchResults = emptyList()
+        requestId++
 
         // 写入 Room 搜索历史
         scope.launch(Dispatchers.IO) {
@@ -196,63 +175,16 @@ fun SearchScreen(
             } catch (_: Throwable) {
             }
         }
-
-        val checkedMap = SearchHelper.getSourcesForSearch() ?: HashMap()
-        val targets = ApiConfig.get().sourceBeanList
-            ?.filter { it.isSearchable && checkedMap.containsKey(it.key) }
-            .orEmpty()
-        pendingSiteCount = targets.size
-
-        searchJob = scope.launch {
-            val sem = Semaphore(4)
-            targets.forEach { sb ->
-                launch(Dispatchers.IO) {
-                    sem.withPermit {
-                        try {
-                            vm.getSearch(sb.key, trimmed)
-                        } catch (_: Throwable) {
-                        }
-                    }
-                }
-            }
-        }
     }
 
-    // 接收流式搜索结果与远程扫码输入（从详情页返回时直接秒级恢复缓存结果，不重复发包）
-    LaunchedEffect(Unit) {
-        if (activeSearchedWord.isNotBlank() &&
-            NavSessionStore.cachedSearchQuery == activeSearchedWord &&
-            NavSessionStore.cachedSearchResults.isNotEmpty()
-        ) {
-            if (searchResults.isEmpty()) {
-                searchResults.addAll(NavSessionStore.cachedSearchResults)
-            }
-        } else if (initialQuery.isNotBlank()) {
-            if (NavSessionStore.cachedSearchQuery == initialQuery.trim() &&
-                NavSessionStore.cachedSearchResults.isNotEmpty()
-            ) {
-                activeSearchedWord = initialQuery.trim()
-                searchResults.clear()
-                searchResults.addAll(NavSessionStore.cachedSearchResults)
-            } else {
-                triggerSearch(initialQuery)
-            }
+    // 仅接收远程输入，不再消费无请求标识的结果事件。清空后恢复页面也不重放初始词。
+    LaunchedEffect(initialQuery) {
+        if (initialSearchPending) {
+            initialSearchPending = false
+            triggerSearch(initialQuery)
         }
         AppEventBus.events.collect { ev ->
             when (ev) {
-                is AppEvent.Refresh -> {
-                    if (ev.type == RefreshEvent.TYPE_SEARCH_RESULT) {
-                        val xml = ev.obj as? AbsXml
-                        xml?.movie?.videoList?.forEach { v ->
-                            if (!v.id.isNullOrEmpty()) searchResults.add(v)
-                        }
-                        if (activeSearchedWord.isNotEmpty() && searchResults.isNotEmpty()) {
-                            NavSessionStore.cachedSearchQuery = activeSearchedWord
-                            NavSessionStore.cachedSearchResults = searchResults.toList()
-                        }
-                        if (pendingSiteCount > 0) pendingSiteCount--
-                    }
-                }
                 is AppEvent.Server -> {
                     if (ev.type == ServerEvent.SERVER_SEARCH) {
                         val remoteWord = (ev.obj as? String)?.trim().orEmpty()
@@ -344,7 +276,12 @@ fun SearchScreen(
         } else if (searchResults.isEmpty()) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                 Text(
-                    text = if (pendingSiteCount > 0) "正在检索各大站点，请稍候..." else "未找到相关影视结果",
+                    text = when {
+                        pendingSiteCount > 0 -> "正在检索各大站点，请稍候..."
+                        session.keys.isEmpty() -> "没有可搜索的站点，请检查订阅和搜源勾选"
+                        session.failures == session.keys.size -> "站点请求失败或超时，请重新搜索"
+                        else -> "未找到相关影视结果"
+                    },
                     color = Color(0x88FFFFFF),
                     fontSize = 15.sp
                 )
@@ -363,7 +300,7 @@ fun SearchScreen(
                     key = { idx, v -> "${v.sourceKey}_${v.id}_$idx" },
                     contentType = { _, _ -> "poster" }
                 ) { _, vod ->
-                    val sName = ApiConfig.get().getSource(vod.sourceKey)?.name ?: vod.sourceKey
+                    val sName = config.getSource(vod.sourceKey)?.name ?: vod.sourceKey
                     MediaPosterCard(
                         title = vod.name ?: "",
                         picUrl = vod.pic,
@@ -383,7 +320,7 @@ fun SearchScreen(
                     searchResults,
                     key = { "${it.sourceKey}_${it.id}_${it.hashCode()}" }
                 ) { vod ->
-                    val sName = ApiConfig.get().getSource(vod.sourceKey)?.name ?: vod.sourceKey
+                    val sName = config.getSource(vod.sourceKey)?.name ?: vod.sourceKey
                     TvFocusableSurface(
                         onClick = { openDetailFromSearch(vod) },
                         focusScale = 1.01f,
@@ -436,7 +373,7 @@ fun SearchScreen(
                 }
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = { updateInput(it) },
                     singleLine = true,
                     placeholder = { Text("输入片名搜索全网...", fontSize = 13.sp) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -444,12 +381,7 @@ fun SearchScreen(
                     trailingIcon = if (query.isNotEmpty()) {
                         {
                             TvFocusableSurface(
-                                onClick = {
-                                    cancelActiveSearchRequests()
-                                    query = ""
-                                    activeSearchedWord = ""
-                                    searchResults.clear()
-                                },
+                                onClick = { updateInput("") },
                                 defaultBg = Color.Transparent,
                                 focusBorderWidth = 0.dp,
                                 contentPadding = PaddingValues(4.dp)
@@ -528,16 +460,11 @@ fun SearchScreen(
         }
     } else {
         // ====== 电视横屏版（参考云视听极光 TV 搜索页：左标准 6×6 首字母键盘 + 即输即搜 + 右海报流） ======
-        var tvKeyboardAutoSearchTick by remember { mutableIntStateOf(0) }
-        LaunchedEffect(tvKeyboardAutoSearchTick) {
-            if (tvKeyboardAutoSearchTick > 0) {
-                val trimmed = query.trim()
-                if (trimmed.isNotEmpty()) {
-                    delay(650L)
-                    if (trimmed != activeSearchedWord) {
-                        triggerSearch(trimmed)
-                    }
-                }
+        LaunchedEffect(keyboardWord) {
+            val word = keyboardWord ?: return@LaunchedEffect
+            delay(650L)
+            if (word == keyboardWord && word == query && word.trim() != activeSearchedWord) {
+                triggerSearch(word)
             }
         }
 
@@ -594,7 +521,7 @@ fun SearchScreen(
                 ) {
                     OutlinedTextField(
                         value = query,
-                        onValueChange = { query = it },
+                        onValueChange = { updateInput(it) },
                         singleLine = true,
                         placeholder = { Text("拼音首字母 / 片名", fontSize = 13.sp) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -620,28 +547,14 @@ fun SearchScreen(
                         icon = Icons.AutoMirrored.Filled.Backspace,
                         compact = true,
                         modifier = Modifier.weight(1f),
-                        onClick = {
-                            if (query.isNotEmpty()) {
-                                query = query.dropLast(1)
-                                if (query.isEmpty()) {
-                                    activeSearchedWord = ""
-                                    searchResults.clear()
-                                } else {
-                                    tvKeyboardAutoSearchTick++
-                                }
-                            }
-                        }
+                        onClick = { updateInput(query.dropLast(1), autoSearch = true) }
                     )
                     TvActionButton(
                         text = "清空",
                         icon = Icons.Default.Clear,
                         compact = true,
                         modifier = Modifier.weight(1f),
-                        onClick = {
-                            query = ""
-                            activeSearchedWord = ""
-                            searchResults.clear()
-                        }
+                        onClick = { updateInput("") }
                     )
                     TvActionButton(
                         text = "搜源",
@@ -663,10 +576,7 @@ fun SearchScreen(
                 ) {
                     itemsIndexed(KEYBOARD_KEYS, key = { _, k -> k }) { _, keyLabel ->
                         TvFocusableSurface(
-                            onClick = {
-                                query += keyLabel
-                                tvKeyboardAutoSearchTick++
-                            },
+                            onClick = { updateInput(query + keyLabel, autoSearch = true) },
                             focusScale = 1.08f,
                             shape = RoundedCornerShape(8.dp),
                             defaultBg = Color(0x22FFFFFF),
@@ -776,22 +686,26 @@ fun SearchScreen(
 
     // 搜索参与源勾选弹窗
     if (showSourcesDialog) {
-        SearchSourcesCheckboxDialog(onDismiss = { showSourcesDialog = false })
+        SearchSourcesCheckboxDialog(config) { changed ->
+            showSourcesDialog = false
+            if (changed && activeSearchedWord.isNotEmpty()) requestId++
+        }
     }
 }
 
 @Composable
 private fun SearchSourcesCheckboxDialog(
-    onDismiss: () -> Unit
+    config: ApiConfig,
+    onDismiss: (changed: Boolean) -> Unit
 ) {
-    val allSearchable = remember {
-        ApiConfig.get().sourceBeanList?.filter { it.isSearchable }.orEmpty()
+    val allSearchable = remember(config) {
+        config.sourceBeanList.filter { it.isSearchable }
     }
-    val checkedState = remember {
-        val map = SearchHelper.getSourcesForSearch() ?: HashMap()
+    val initial = remember(config) { SearchHelper.getSourcesForSearch(config) }
+    val checkedState = remember(config) {
         mutableStateMapOf<String, Boolean>().apply {
             allSearchable.forEach { sb ->
-                put(sb.key, map.containsKey(sb.key))
+                put(sb.key, initial.containsKey(sb.key))
             }
         }
     }
@@ -799,13 +713,13 @@ private fun SearchSourcesCheckboxDialog(
     fun persist() {
         val out = HashMap<String, String>()
         checkedState.forEach { (k, v) -> if (v) out[k] = "1" }
-        SearchHelper.putCheckedSources(out)
+        SearchHelper.putCheckedSources(config, out)
     }
 
     TvAdaptiveDialog(
         title = "勾选参与搜索的数据源 (${checkedState.count { it.value }}/${allSearchable.size})",
         width = 660.dp,
-        onDismiss = onDismiss
+        onDismiss = { onDismiss(checkedState.any { (key, value) -> value != (key in initial) }) }
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -842,7 +756,7 @@ private fun SearchSourcesCheckboxDialog(
                     TvFocusableSurface(
                         onClick = {
                             checkedState[sb.key] = !checked
-                            SearchHelper.putCheckedSource(sb.key, !checked)
+                            persist()
                         },
                         selected = checked,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),

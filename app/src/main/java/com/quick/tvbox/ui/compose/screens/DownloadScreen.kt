@@ -22,11 +22,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -46,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -86,7 +85,7 @@ fun DownloadScreen(
     onNavigateVodPlay: () -> Unit,
     onBack: () -> Unit
 ) {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
     val isMobile = LocalIsMobile.current
     val palette = LocalTvBoxPalette.current
 
@@ -125,16 +124,30 @@ fun DownloadScreen(
     }
 
     val expandedSeriesMap = remember { mutableStateMapOf<String, Boolean>() }
+    var deleteSelection by remember { mutableStateOf<List<DownloadTaskEntity>?>(null) }
+    var playSelection by remember { mutableStateOf<DownloadTaskEntity?>(null) }
+    var missingEpisode by remember { mutableStateOf<DownloadTaskEntity?>(null) }
 
-    fun playOfflineSeries(seriesTasks: List<DownloadTaskEntity>, startTask: DownloadTaskEntity) {
-        val sortedValid = seriesTasks
-            .filter { OfflineDownloadManager.localFileExists(it.localPlayPath) }
-            .sortedBy { it.episodeIndex }
-        if (sortedValid.isEmpty()) {
-            Toast.makeText(context, "本地缓存文件不存在或已被清理，请重新下载", Toast.LENGTH_SHORT).show()
-            return
+    LaunchedEffect(playSelection, activeTab) {
+        val startTask = playSelection ?: return@LaunchedEffect
+        if (activeTab != 0) {
+            playSelection = null
+            return@LaunchedEffect
         }
-        val targetPos = sortedValid.indexOfFirst { it.taskId == startTask.taskId }.coerceAtLeast(0)
+        val sortedValid = withContext(Dispatchers.IO) {
+            completedTasks.filter {
+                it.sourceKey == startTask.sourceKey && it.vodId == startTask.vodId &&
+                    OfflineDownloadManager.hasLocalEpisode(it, verifySegments = it.taskId == startTask.taskId)
+            }.sortedBy { it.episodeIndex }
+        }
+        if (playSelection != startTask) return@LaunchedEffect
+        playSelection = null
+        if (startTask !in allTasks) return@LaunchedEffect
+        val targetPos = sortedValid.indexOfFirst { it.taskId == startTask.taskId }
+        if (targetPos < 0) {
+            missingEpisode = startTask
+            return@LaunchedEffect
+        }
         val flagName = "离线缓存"
         val vod = VodInfo().apply {
             id = "offline_${startTask.sourceKey}_${startTask.vodId}"
@@ -155,6 +168,39 @@ fun DownloadScreen(
         }
         NavSessionStore.prepareVodPlay(sourceKey = "", vodInfo = vod)
         onNavigateVodPlay()
+    }
+
+    missingEpisode?.let { MissingEpisodeDialog(it) { missingEpisode = null } }
+    deleteSelection?.let { episodes ->
+        val first = episodes.first()
+        TvAdaptiveDialog(
+            title = "删除已缓存剧集？",
+            width = 420.dp,
+            dismissLabel = "取消",
+            onDismiss = { deleteSelection = null }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "《${first.vodName}》 · ${first.sourceName}", color = Color.White,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp
+                )
+                Text(
+                    text = "仅删除当前已缓存的 ${episodes.size} 集及其本地文件，下载队列中的任务不受影响。",
+                    color = Color(0xCCFFFFFF), fontSize = 14.sp
+                )
+                TvActionButton(
+                    text = "确认删除 ${episodes.size} 集", icon = Icons.Default.Delete, compact = true,
+                    onClick = {
+                        deleteSelection = null
+                        OfflineDownloadManager.deleteCompletedSeries(episodes) { deleted ->
+                            val message = if (deleted == episodes.size) "已删除 $deleted 集缓存"
+                                else "已删除 $deleted 集，其余缓存已变更或无法删除"
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                )
+            }
+        }
     }
 
     val horizontalPad = if (isMobile) 14.dp else 24.dp
@@ -329,8 +375,8 @@ fun DownloadScreen(
                                     icon = Icons.Default.Delete,
                                     compact = true,
                                     onClick = {
-                                        OfflineDownloadManager.deleteSeries(first.sourceKey, first.vodId)
-                                        Toast.makeText(context, "已删除《${first.vodName}》离线缓存", Toast.LENGTH_SHORT).show()
+                                        playSelection = null
+                                        deleteSelection = sortedEps
                                     }
                                 )
                             }
@@ -345,7 +391,7 @@ fun DownloadScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             TvFocusableSurface(
-                                                onClick = { playOfflineSeries(sortedEps, epTask) },
+                                                onClick = { playSelection = epTask },
                                                 focusScale = 1.01f,
                                                 defaultBg = Color(0xFF222638),
                                                 focusedBg = palette.primary,
@@ -423,6 +469,26 @@ fun DownloadScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MissingEpisodeDialog(episode: DownloadTaskEntity, onDismiss: () -> Unit) {
+    TvAdaptiveDialog(title = "缓存不完整", width = 420.dp, dismissLabel = "取消", onDismiss = onDismiss) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = "《${episode.vodName}》 · ${episode.episodeName}", color = Color.White,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp
+            )
+            Text("本集文件缺失或已损坏，请重新下载。", color = Color(0xCCFFFFFF), fontSize = 14.sp)
+            TvActionButton(
+                text = "重新下载", icon = Icons.Default.Download, compact = true,
+                onClick = {
+                    OfflineDownloadManager.retryTask(episode.taskId)
+                    onDismiss()
+                }
+            )
         }
     }
 }
@@ -571,11 +637,11 @@ fun EpisodeBatchDownloadDialog(
     onOpenDownloadCenter: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
     val isMobile = LocalIsMobile.current
     val flags = remember(vodInfo) { vodInfo.seriesFlags?.map { it.name }.orEmpty() }
     var activeFlag by remember(initialFlag, flags) {
-        androidx.compose.runtime.mutableStateOf(
+        mutableStateOf(
             initialFlag.takeIf { flags.contains(it) } ?: flags.firstOrNull().orEmpty()
         )
     }
@@ -592,6 +658,30 @@ fun EpisodeBatchDownloadDialog(
     val vodTasks by tasksFlow.collectAsState(initial = emptyList())
     val taskByKey = remember(vodTasks) {
         vodTasks.associateBy { "${it.playFlag}|${it.episodeIndex}" }
+    }
+
+    var checkEpisode by remember(activeFlag) { mutableStateOf<DownloadTaskEntity?>(null) }
+    var missingEpisode by remember(activeFlag) { mutableStateOf<DownloadTaskEntity?>(null) }
+    LaunchedEffect(checkEpisode) {
+        val task = checkEpisode ?: return@LaunchedEffect
+        val available = withContext(Dispatchers.IO) {
+            OfflineDownloadManager.hasLocalEpisode(task, verifySegments = true)
+        }
+        checkEpisode = null
+        if (task !in vodTasks) return@LaunchedEffect
+        if (available) Toast.makeText(context, "${task.episodeName} 已缓存完成", Toast.LENGTH_SHORT).show()
+        else missingEpisode = task
+    }
+
+    fun enqueue(indices: List<Int>, label: String? = null) {
+        OfflineDownloadManager.enqueueEpisodes(sourceKey, vodInfo, activeFlag, indices) { added ->
+            val message = when {
+                added == 0 -> "未新增任务，请检查选集或缓存状态"
+                label != null -> "已加入缓存：$label"
+                else -> "已将 $added 集加入缓存队列"
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
     }
 
     TvAdaptiveDialog(
@@ -640,37 +730,13 @@ fun EpisodeBatchDownloadDialog(
                     text = "缓存本组",
                     icon = Icons.Default.Download,
                     compact = true,
-                    onClick = {
-                        val added = OfflineDownloadManager.enqueueEpisodes(
-                            sourceKey = sourceKey,
-                            vodInfo = vodInfo,
-                            playFlag = activeFlag,
-                            episodeIndices = (groupStart until groupEndExclusive).toList()
-                        )
-                        Toast.makeText(
-                            context,
-                            if (added > 0) "已将本组 $added 集加入缓存队列" else "本组选集已在队列或已缓存完成",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
+                    onClick = { enqueue((groupStart until groupEndExclusive).toList()) }
                 )
                 if (episodes.size > groupSize) {
                     TvActionButton(
                         text = "缓存全剧(${episodes.size})",
                         compact = true,
-                        onClick = {
-                            val added = OfflineDownloadManager.enqueueEpisodes(
-                                sourceKey = sourceKey,
-                                vodInfo = vodInfo,
-                                playFlag = activeFlag,
-                                episodeIndices = episodes.indices.toList()
-                            )
-                            Toast.makeText(
-                                context,
-                                if (added > 0) "已将 $added 集加入缓存队列" else "全部选集已在队列或已缓存完成",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
+                        onClick = { enqueue(episodes.indices.toList()) }
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
@@ -724,9 +790,7 @@ fun EpisodeBatchDownloadDialog(
                     TvFocusableSurface(
                         onClick = {
                             when (existing?.status) {
-                                DownloadTaskEntity.STATUS_COMPLETED -> {
-                                    Toast.makeText(context, "$epLabel 已缓存完成", Toast.LENGTH_SHORT).show()
-                                }
+                                DownloadTaskEntity.STATUS_COMPLETED -> checkEpisode = existing
                                 DownloadTaskEntity.STATUS_DOWNLOADING,
                                 DownloadTaskEntity.STATUS_RESOLVING,
                                 DownloadTaskEntity.STATUS_QUEUED -> {
@@ -737,15 +801,7 @@ fun EpisodeBatchDownloadDialog(
                                     OfflineDownloadManager.retryTask(existing.taskId)
                                     Toast.makeText(context, "正在重试 $epLabel", Toast.LENGTH_SHORT).show()
                                 }
-                                else -> {
-                                    OfflineDownloadManager.enqueueEpisodes(
-                                        sourceKey = sourceKey,
-                                        vodInfo = vodInfo,
-                                        playFlag = activeFlag,
-                                        episodeIndices = listOf(globalIdx)
-                                    )
-                                    Toast.makeText(context, "已加入缓存：$epLabel", Toast.LENGTH_SHORT).show()
-                                }
+                                else -> enqueue(listOf(globalIdx), epLabel)
                             }
                         },
                         defaultBg = bgColor,
@@ -764,4 +820,5 @@ fun EpisodeBatchDownloadDialog(
             }
         }
     }
+    missingEpisode?.let { MissingEpisodeDialog(it) { missingEpisode = null } }
 }

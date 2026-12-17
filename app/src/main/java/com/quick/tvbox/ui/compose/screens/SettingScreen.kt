@@ -1,8 +1,7 @@
 package com.quick.tvbox.ui.compose.screens
 
 import android.app.Activity
-import android.content.Context
-import android.os.Environment
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
@@ -27,15 +26,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,19 +49,22 @@ import com.hjq.permissions.XXPermissions
 import com.orhanobut.hawk.Hawk
 import com.quick.tvbox.BuildConfig
 import com.quick.tvbox.api.ApiConfig
+import com.quick.tvbox.api.SubscriptionLoader
+import com.quick.tvbox.viewmodel.SubscriptionViewModel
 import com.quick.tvbox.bean.Doh
 import com.quick.tvbox.catvod.net.OkHttp
-import com.quick.tvbox.data.AppDataManager
+import com.quick.tvbox.data.LocalBackup
 import com.quick.tvbox.event.AppEvent
 import com.quick.tvbox.event.AppEventBus
 import com.quick.tvbox.event.RefreshEvent
 import com.quick.tvbox.server.ControlManager
-import com.quick.tvbox.ui.compose.components.QrCodeImage
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
 import com.quick.tvbox.ui.compose.components.TvFilterChip
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.dialogs.ComposeFileChooserDialog
+import com.quick.tvbox.ui.compose.dialogs.UrlInputWithQrDialog
+import com.quick.tvbox.ui.compose.dialogs.sourceLabel
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.ui.compose.theme.TvBoxPalettes
 import com.quick.tvbox.util.DefaultConfig
@@ -75,27 +74,22 @@ import com.quick.tvbox.util.HawkUtils
 import com.quick.tvbox.util.HistoryHelper
 import com.quick.tvbox.util.LocaleHelper
 import com.quick.tvbox.util.OkGoHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-private enum class SettingCategory(val label: String) {
-    SOURCE("数据源与接口"),
-    PLAYER("播放与解码"),
-    PERSONAL("界面与个性化"),
-    NETWORK("网络与嗅探"),
-    SYSTEM("备份与系统")
+private enum class SettingCategory(val label: String, val shortLabel: String) {
+    SOURCE("数据源与接口", "订阅"),
+    PLAYER("播放与解码", "播放"),
+    PERSONAL("界面与个性化", "界面"),
+    NETWORK("网络与嗅探", "网络"),
+    SYSTEM("备份与系统", "系统")
 }
 
 private enum class SettingModal {
     NONE,
-    API_CONFIG,
-    API_HISTORY,
     LIVE_CONFIG,
     EPG_CONFIG,
     PROXY_CONFIG,
@@ -123,6 +117,8 @@ private val PLAY_TYPE_OPTIONS = listOf(
  */
 @Composable
 fun SettingScreen(
+    subscriptions: SubscriptionViewModel,
+    configureLive: Boolean = false,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -131,15 +127,19 @@ fun SettingScreen(
     val scope = rememberCoroutineScope()
 
     var selectedCat by remember { mutableStateOf(SettingCategory.SOURCE) }
-    var activeModal by remember { mutableStateOf(SettingModal.NONE) }
+    var activeModal by remember { mutableStateOf(if (configureLive) SettingModal.LIVE_CONFIG else SettingModal.NONE) }
 
     // 响应式本地配置快照
-    var apiUrl by remember { mutableStateOf(Hawk.get(HawkConfig.API_URL, "")) }
+    val apiUrl = subscriptions.address
+    val config = subscriptions.config
     var liveUrl by remember { mutableStateOf(Hawk.get(HawkConfig.LIVE_URL, "")) }
-    var epgUrl by remember { mutableStateOf(Hawk.get(HawkConfig.EPG_URL, "")) }
+    var liveRequest by remember { mutableStateOf<String?>(null) }
+    var liveDraft by remember { mutableStateOf(liveUrl) }
+    var liveFailure by remember { mutableStateOf<String?>(null) }
+    var epgUrl by remember(config) { mutableStateOf(Hawk.get(HawkConfig.EPG_URL, "")) }
     var proxyServer by remember { mutableStateOf(Hawk.get(HawkConfig.PROXY_SERVER, "")) }
-    var homeSourceName by remember { mutableStateOf(ApiConfig.get().homeSourceBean?.name ?: "未选择") }
-    var defaultParseName by remember { mutableStateOf(ApiConfig.get().defaultParse?.name ?: "默认") }
+    val homeSourceName = subscriptions.home.name ?: "未选择"
+    var defaultParseName by remember(config) { mutableStateOf(config.defaultParse?.name ?: "未配置") }
 
     var playType by remember { mutableIntStateOf(Hawk.get(HawkConfig.PLAY_TYPE, 2).let { if (it < 10) 2 else it }) }
     var exoRendererDesc by remember { mutableStateOf(HawkUtils.getExoRendererDesc()) }
@@ -173,18 +173,11 @@ fun SettingScreen(
         AppEventBus.events.collect { ev ->
             if (ev is AppEvent.Refresh) {
                 when (ev.type) {
-                    RefreshEvent.TYPE_API_URL_CHANGE -> {
-                        val u = (ev.obj as? String)?.trim().orEmpty()
-                        if (u.isNotEmpty()) {
-                            apiUrl = u
-                            saveUrlWithHistory(HawkConfig.API_URL, HawkConfig.API_HISTORY, u)
-                        }
-                    }
                     RefreshEvent.TYPE_LIVE_URL_CHANGE -> {
                         val u = (ev.obj as? String)?.trim().orEmpty()
                         if (u.isNotEmpty()) {
-                            liveUrl = u
-                            saveUrlWithHistory(HawkConfig.LIVE_URL, HawkConfig.LIVE_HISTORY, u)
+                            activeModal = SettingModal.LIVE_CONFIG
+                            liveRequest = u
                         }
                     }
                     RefreshEvent.TYPE_EPG_URL_CHANGE -> {
@@ -206,6 +199,7 @@ fun SettingScreen(
 
     val settingsListContent: @Composable (Modifier) -> Unit = { listMod ->
         LazyColumn(
+            state = key(selectedCat) { rememberLazyListState() },
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = 20.dp),
             modifier = listMod
@@ -216,23 +210,26 @@ fun SettingScreen(
                 SettingCategory.SOURCE -> {
                     item {
                         SettingRowItem(
-                            title = "点播订阅配置地址 (API)",
-                            value = apiUrl.ifEmpty { "点击输入或手机扫码推送配置地址" },
-                            onClick = { activeModal = SettingModal.API_CONFIG }
+                            title = "点播订阅",
+                            value = subscriptions.progress ?: sourceLabel(apiUrl).ifBlank { "输入地址、选择本地文件或扫码推送" },
+                            onClick = { subscriptions.edit() }
                         )
                     }
                     item {
                         SettingRowItem(
-                            title = "配置地址历史记录",
-                            value = "查看与切换历史订阅接口",
-                            onClick = { activeModal = SettingModal.API_HISTORY }
+                            title = "首页站点",
+                            value = if (config.loadedApiUrl.isBlank()) "请先配置订阅" else "$homeSourceName · ${config.sourceBeanList.count { it.hide == 0 }} 个站点",
+                            onClick = {
+                                if (config.loadedApiUrl.isBlank()) subscriptions.edit()
+                                else activeModal = SettingModal.HOME_SOURCE_PICKER
+                            }
                         )
                     }
                     item {
                         SettingRowItem(
-                            title = "当前首页主数据源",
-                            value = homeSourceName,
-                            onClick = { activeModal = SettingModal.HOME_SOURCE_PICKER }
+                            title = "订阅历史",
+                            value = "切换或删除历史订阅",
+                            onClick = { subscriptions.edit(history = true) }
                         )
                     }
                     item {
@@ -244,9 +241,13 @@ fun SettingScreen(
                     }
                     item {
                         SettingRowItem(
-                            title = "自定义直播源地址 (可选)",
-                            value = liveUrl.ifEmpty { "默认使用订阅内置直播源" },
-                            onClick = { activeModal = SettingModal.LIVE_CONFIG }
+                            title = "直播订阅",
+                            value = sourceLabel(liveUrl).ifEmpty { "使用内置直播源，或选择本地 TXT / M3U 文件" },
+                            onClick = {
+                                liveDraft = liveUrl
+                                liveFailure = null
+                                activeModal = SettingModal.LIVE_CONFIG
+                            }
                         )
                     }
                     item {
@@ -435,13 +436,21 @@ fun SettingScreen(
                         }
                         item {
                             SettingRowItem(
-                                title = "首页「搜索」与「设置」入口位置",
-                                value = "搜索:${if (searchInTop) "顶栏" else "功能栏"} · 设置:${if (menuInTop) "顶栏" else "功能栏"}",
-                                onClick = {
-                                    searchInTop = !searchInTop
-                                    menuInTop = searchInTop
-                                    Hawk.put(HawkConfig.HOME_SEARCH_POSITION, searchInTop)
-                                    Hawk.put(HawkConfig.HOME_MENU_POSITION, menuInTop)
+                                    title = "首页搜索入口位置",
+                                    value = if (searchInTop) "顶栏" else "功能栏",
+                                    onClick = {
+                                        searchInTop = !searchInTop
+                                        Hawk.put(HawkConfig.HOME_SEARCH_POSITION, searchInTop)
+                                    }
+                                )
+                            }
+                            item {
+                                SettingRowItem(
+                                    title = "首页设置入口位置",
+                                    value = if (menuInTop) "顶栏" else "功能栏",
+                                    onClick = {
+                                        menuInTop = !menuInTop
+                                        Hawk.put(HawkConfig.HOME_MENU_POSITION, menuInTop)
                                 }
                             )
                         }
@@ -598,13 +607,14 @@ fun SettingScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(SettingCategory.entries, key = { it.name }) { cat ->
+                SettingCategory.entries.forEach { cat ->
                     TvFilterChip(
-                        text = cat.label,
+                        text = cat.shortLabel,
+                        modifier = Modifier.weight(1f).height(38.dp),
                         selected = selectedCat == cat,
                         onClick = { selectedCat = cat }
                     )
@@ -687,88 +697,41 @@ fun SettingScreen(
 
     // ====== 设置弹窗集 ======
     when (activeModal) {
-        SettingModal.API_CONFIG -> {
-            UrlInputWithQrDialog(
-                title = "配置点播订阅地址 (API)",
-                initialValue = apiUrl,
-                hint = "支持 http(s):// 或 clan://localhost/... 本地地址",
-                onConfirm = { newUrl ->
-                    apiUrl = newUrl
-                    saveUrlWithHistory(HawkConfig.API_URL, HawkConfig.API_HISTORY, newUrl)
-                    activeModal = SettingModal.NONE
-                    AppEventBus.postRefresh(RefreshEvent.TYPE_API_URL_CHANGE, newUrl)
-                    Toast.makeText(context, "配置已保存，正在重新加载订阅源...", Toast.LENGTH_SHORT).show()
-                },
-                onOpenHistory = { activeModal = SettingModal.API_HISTORY },
-                onDismiss = { activeModal = SettingModal.NONE }
-            )
-        }
-        SettingModal.API_HISTORY -> {
-            val historyList = remember {
-                mutableStateListOf<String>().apply {
-                    addAll(Hawk.get<ArrayList<String>>(HawkConfig.API_HISTORY, ArrayList()))
-                }
-            }
-            TvAdaptiveDialog(
-                title = "历史订阅配置地址 (${historyList.size})",
-                width = 620.dp,
-                onDismiss = { activeModal = SettingModal.NONE }
-            ) {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(280.dp)
-                ) {
-                    if (historyList.isEmpty()) {
-                        item { Text("暂无历史配置记录", color = Color(0x88FFFFFF), fontSize = 14.sp) }
-                    } else {
-                        items(historyList, key = { it }) { itemUrl ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                TvFocusableSurface(
-                                    onClick = {
-                                        apiUrl = itemUrl
-                                        Hawk.put(HawkConfig.API_URL, itemUrl)
-                                        activeModal = SettingModal.NONE
-                                        AppEventBus.postRefresh(RefreshEvent.TYPE_API_URL_CHANGE, itemUrl)
-                                    },
-                                    selected = itemUrl == apiUrl,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(itemUrl, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                TvActionButton(
-                                    text = "删",
-                                    icon = Icons.Default.Delete,
-                                    compact = true,
-                                    onClick = {
-                                        historyList.remove(itemUrl)
-                                        Hawk.put(HawkConfig.API_HISTORY, ArrayList(historyList))
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
         SettingModal.LIVE_CONFIG -> {
-            UrlInputWithQrDialog(
-                title = "配置自定义直播源地址",
-                initialValue = liveUrl,
-                hint = "留空则使用订阅内置 lives 列表",
-                onConfirm = { newUrl ->
-                    liveUrl = newUrl
-                    saveUrlWithHistory(HawkConfig.LIVE_URL, HawkConfig.LIVE_HISTORY, newUrl)
-                    activeModal = SettingModal.NONE
-                },
-                onDismiss = { activeModal = SettingModal.NONE }
-            )
+            val newUrl = liveRequest
+            if (newUrl != null) {
+                val loader = remember(newUrl) { SubscriptionLoader() }
+                LaunchedEffect(newUrl) {
+                    liveDraft = newUrl
+                    try {
+                        val groups = if (newUrl.isBlank()) emptyList() else loader.loadLive(newUrl)
+                        if (liveRequest != newUrl) return@LaunchedEffect
+                        liveUrl = newUrl
+                        saveUrlWithHistory(HawkConfig.LIVE_URL, HawkConfig.LIVE_HISTORY, newUrl)
+                        activeModal = SettingModal.NONE
+                        val label = if (groups.isEmpty()) "已恢复内置直播源" else "已加载 ${groups.sumOf { it.liveChannels.size }} 个频道"
+                        Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
+                        if (configureLive) onBack()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (liveRequest != newUrl) return@LaunchedEffect
+                        liveFailure = (e as? SubscriptionLoader.Failure)?.message ?: "无法加载直播列表，请检查地址或文件授权"
+                    }
+                    liveRequest = null
+                }
+                TvAdaptiveDialog("正在加载直播列表", onDismiss = { liveRequest = null; loader.cancel() }, dismissLabel = "取消") {
+                    androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            } else {
+                UrlInputWithQrDialog(
+                    title = "直播订阅", initialValue = liveDraft, hint = "支持 HTTP(S) 或 clan://localhost/TVBox/live.txt 等 TXT、M3U 列表，留空恢复内置直播源",
+                    extensions = setOf("txt", "m3u", "m3u8"), error = liveFailure,
+                    onDraftChange = { liveFailure = null },
+                    onConfirm = { liveRequest = it },
+                    onDismiss = { if (configureLive) onBack() else activeModal = SettingModal.NONE }
+                )
+            }
         }
         SettingModal.EPG_CONFIG -> {
             UrlInputWithQrDialog(
@@ -798,37 +761,14 @@ fun SettingScreen(
                 onDismiss = { activeModal = SettingModal.NONE }
             )
         }
-        SettingModal.HOME_SOURCE_PICKER -> {
-            val sources = remember { ApiConfig.get().sourceBeanList?.filter { it.hide == 0 }.orEmpty() }
-            TvAdaptiveDialog(
-                title = "选择首页主数据源 (${sources.size})",
-                width = 640.dp,
-                onDismiss = { activeModal = SettingModal.NONE }
-            ) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(if (isMobile) 2 else 3),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.height(300.dp)
-                ) {
-                    items(sources.size, key = { sources[it].key }) { idx ->
-                        val sb = sources[idx]
-                        TvActionButton(
-                            text = sb.name ?: sb.key,
-                            selected = sb.key == ApiConfig.get().homeSourceBean?.key,
-                            compact = true,
-                            onClick = {
-                                ApiConfig.get().setSourceBean(sb)
-                                homeSourceName = sb.name ?: sb.key
-                                activeModal = SettingModal.NONE
-                            }
-                        )
-                    }
-                }
-            }
-        }
+        SettingModal.HOME_SOURCE_PICKER -> SourcePickerDialog(
+            currentKey = subscriptions.home.key.orEmpty(),
+            onSelect = { subscriptions.selectSite(it); activeModal = SettingModal.NONE },
+            onEditSubscription = { activeModal = SettingModal.NONE; subscriptions.edit() },
+            onDismiss = { activeModal = SettingModal.NONE }
+        )
         SettingModal.PARSE_PICKER -> {
-            val parses = remember { ApiConfig.get().parseBeanList.orEmpty() }
+            val parses = remember(config) { config.parseBeanList.orEmpty() }
             TvAdaptiveDialog(
                 title = "选择默认 VIP 解析接口",
                 width = 580.dp,
@@ -840,6 +780,7 @@ fun SettingScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.height(260.dp)
                 ) {
+                    if (parses.isEmpty()) item { Text("当前订阅没有解析接口", color = Color.LightGray) }
                     items(parses.size) { idx ->
                         val pb = parses[idx]
                         TvActionButton(
@@ -992,6 +933,7 @@ private fun SettingRowItem(
     TvFocusableSurface(
         onClick = onClick,
         focusScale = 1.015f,
+        defaultBg = Color(0x17FFFFFF),
         contentPadding = PaddingValues(
             horizontal = if (isMobile) 14.dp else 16.dp,
             vertical = if (isMobile) 12.dp else 13.dp
@@ -1006,13 +948,13 @@ private fun SettingRowItem(
                 Text(
                     text = title,
                     color = Color.White,
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Medium
                 )
                 Text(
                     text = value,
-                    color = Color(0xAAFFFFFF),
-                    fontSize = 12.sp,
+                    color = Color(0xBBFFFFFF),
+                    fontSize = 13.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1045,132 +987,122 @@ private fun SettingRowItem(
 }
 
 @Composable
-private fun UrlInputWithQrDialog(
-    title: String,
-    initialValue: String,
-    hint: String,
-    onConfirm: (String) -> Unit,
-    onOpenHistory: (() -> Unit)? = null,
-    onDismiss: () -> Unit
-) {
-    var input by remember { mutableStateOf(initialValue) }
-    val remoteAddr = remember { ControlManager.get().getAddress(false).orEmpty() }
-    var showQr by remember { mutableStateOf(false) }
-
-    TvAdaptiveDialog(
-        title = title,
-        width = 600.dp,
-        onDismiss = onDismiss
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                label = { Text(hint) },
-                maxLines = 2,
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (showQr && remoteAddr.isNotEmpty()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0x22FFFFFF), RoundedCornerShape(10.dp))
-                        .padding(12.dp)
-                ) {
-                    QrCodeImage(content = remoteAddr, modifier = Modifier.size(110.dp))
-                    Text(
-                        text = "手机扫码或浏览器打开：\n$remoteAddr\n即可在手机上粘贴接口地址一键推送至电视！",
-                        color = Color(0xDDFFFFFF),
-                        fontSize = 12.sp
-                    )
-                }
-            }
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TvActionButton(
-                        text = if (showQr) "隐藏二维码" else "手机扫码推送",
-                        icon = Icons.Default.QrCode2,
-                        compact = true,
-                        onClick = { showQr = !showQr }
-                    )
-                    if (onOpenHistory != null) {
-                        TvActionButton(
-                            text = "历史记录",
-                            icon = Icons.Default.History,
-                            compact = true,
-                            onClick = onOpenHistory
-                        )
-                    }
-                }
-                TvActionButton(
-                    text = "确定保存",
-                    selected = true,
-                    onClick = { onConfirm(input.trim()) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun BackupRestoreComposeDialog(
     activity: Activity?,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
-    val backups = remember { mutableStateListOf<String>() }
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var backups by remember { mutableStateOf(emptyList<String>()) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var confirmRestore by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf<String?>(null) }
+    var granted by remember { mutableStateOf(XXPermissions.isGranted(context, DefaultConfig.StoragePermissionGroup())) }
 
-    fun reloadBackups() {
-        backups.clear()
-        try {
-            val dir = File(Environment.getExternalStorageDirectory(), "tvbox_backup")
-            if (dir.exists()) {
-                dir.listFiles()
-                    ?.filter { it.isDirectory }
-                    ?.sortedByDescending { it.name }
-                    ?.take(10)
-                    ?.forEach { backups.add(it.name) }
+    fun perform(label: String, restart: Boolean = false, action: () -> Unit = {}) {
+        if (busy != null) return
+        busy = label
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { action() }
+                if (restart) {
+                    // singleTask 收到 CLEAR_TOP 后还在旧进程里，立即 kill 会把新页面一并杀掉。
+                    runCatching {
+                        ApiConfig.resetAfterRestore()
+                        OkGoHelper.init()
+                        LocaleHelper.setLocale(context, if (Hawk.get(HawkConfig.HOME_LOCALE, 0) == 0) "zh" else "")
+                        val host = checkNotNull(activity)
+                        host.startActivity(Intent.makeRestartActivityTask(host.componentName))
+                        Toast.makeText(context, "恢复成功", Toast.LENGTH_SHORT).show()
+                    }.onFailure {
+                        Toast.makeText(context, "数据已恢复，请手动重启应用", Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    if (label != "读取存档") Toast.makeText(context, "${label}成功", Toast.LENGTH_SHORT).show()
+                    busy = "读取存档"
+                    backups = withContext(Dispatchers.IO) { LocalBackup.list() }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Toast.makeText(context, "${busy}失败：${e.message ?: "请检查存档和存储空间"}", Toast.LENGTH_LONG).show()
+            } finally {
+                busy = null
             }
-        } catch (_: Throwable) {
         }
     }
 
-    LaunchedEffect(Unit) { reloadBackups() }
+    LaunchedEffect(granted) { if (granted) perform("读取存档") }
 
-    TvAdaptiveDialog(
-        title = "数据备份与恢复 (/sdcard/tvbox_backup)",
-        width = 580.dp,
-        onDismiss = onDismiss
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val toDelete = confirmDelete
+    if (toDelete != null) {
+        TvAdaptiveDialog("删除这个存档？", width = 460.dp, dismissLabel = "取消", onDismiss = { confirmDelete = null }) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(toDelete, color = Color.White, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                TvActionButton("确认删除存档", onClick = {
+                    confirmDelete = null
+                    perform("删除存档") { LocalBackup.delete(toDelete) }
+                })
+            }
+        }
+        return
+    }
+    val selected = confirmRestore
+    if (selected != null) {
+        TvAdaptiveDialog(
+            title = "确认恢复存档？",
+            width = 460.dp,
+            dismissLabel = "取消",
+            onDismiss = { confirmRestore = null }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(selected, color = Color.White, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "将用存档中的配置、观看历史、收藏、网盘和搜索记录覆盖本机数据，随后重新打开应用。本机缓存和下载任务不变。请先暂停下载，仅恢复可信存档。",
+                    color = Color(0xFFFFCDD2), fontSize = 14.sp
+                )
                 TvActionButton(
-                    text = "立即新建备份",
-                    selected = true,
+                    text = "确认恢复并重启",
                     onClick = {
-                        if (!XXPermissions.isGranted(context, DefaultConfig.StoragePermissionGroup()) && activity != null) {
-                            XXPermissions.with(activity)
-                                .permission(DefaultConfig.StoragePermissionGroup())
-                                .request { _, all ->
-                                    if (all) {
-                                        performLocalBackup(context)
-                                        reloadBackups()
-                                    }
-                                }
-                        } else {
-                            performLocalBackup(context)
-                            reloadBackups()
-                        }
+                        confirmRestore = null
+                        perform("恢复存档", restart = true) { LocalBackup.restore(context, selected) }
                     }
                 )
             }
-
+        }
+        return
+    }
+    TvAdaptiveDialog(
+        title = "数据备份与恢复",
+        width = 580.dp,
+        onDismiss = { if (busy == null) onDismiss() }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("/sdcard/tvbox_backup", color = Color(0xBBFFFFFF), fontSize = 13.sp)
+            if (busy != null) {
+                Text("正在${busy}…", color = Color.White, fontSize = 14.sp)
+                return@Column
+            }
+            if (!granted) {
+                TvActionButton(
+                    text = "授权访问备份目录",
+                    selected = true,
+                    onClick = {
+                        if (activity != null) {
+                            XXPermissions.with(activity).permission(DefaultConfig.StoragePermissionGroup()).request { _, all ->
+                                granted = all
+                                if (!all) Toast.makeText(context, "未获得存储权限", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                )
+                return@Column
+            }
+            TvActionButton(
+                text = "立即新建备份",
+                selected = true,
+                onClick = { perform("新建备份") { LocalBackup.create(context) } }
+            )
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
@@ -1187,23 +1119,17 @@ private fun BackupRestoreComposeDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             TvFocusableSurface(
-                                onClick = {
-                                    performLocalRestore(context, dirName)
-                                },
+                                onClick = { if (busy == null) confirmRestore = dirName },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("点击恢复存档：$dirName", color = Color.White, fontSize = 13.sp)
+                                Text(dirName, color = Color.White, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             TvActionButton(
                                 text = "删除",
                                 icon = Icons.Default.Delete,
                                 compact = true,
-                                onClick = {
-                                    val f = File(Environment.getExternalStorageDirectory(), "tvbox_backup/$dirName")
-                                    FileUtils.recursiveDelete(f)
-                                    reloadBackups()
-                                }
+                                onClick = { if (busy == null) confirmDelete = dirName }
                             )
                         }
                     }
@@ -1221,56 +1147,5 @@ private fun saveUrlWithHistory(key: String, historyKey: String, url: String) {
         list.add(0, url)
         while (list.size > 20) list.removeAt(list.lastIndex)
         Hawk.put(historyKey, list)
-    }
-}
-
-private fun performLocalBackup(context: Context) {
-    try {
-        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
-        val dstDir = File(Environment.getExternalStorageDirectory(), "tvbox_backup/$stamp").apply { mkdirs() }
-        AppDataManager.backup(File(dstDir, "sqlite"))
-        val sp = context.getSharedPreferences("Hawk2", Context.MODE_PRIVATE)
-        val json = JSONObject()
-        for ((k, v) in sp.all) {
-            if (v != null) json.put(k, v.toString())
-        }
-        FileUtils.writeSimple(json.toString().toByteArray(), File(dstDir, "hawk"))
-        File(context.filesDir, "wp").takeIf { it.exists() }?.let {
-            FileUtils.copyFile(it, File(dstDir, "wp"))
-        }
-        Toast.makeText(context, "备份成功：$stamp", Toast.LENGTH_SHORT).show()
-    } catch (t: Throwable) {
-        Toast.makeText(context, "备份失败：${t.message}", Toast.LENGTH_SHORT).show()
-    }
-}
-
-private fun performLocalRestore(context: Context, dirName: String) {
-    try {
-        val srcDir = File(Environment.getExternalStorageDirectory(), "tvbox_backup/$dirName")
-        if (!srcDir.exists()) return
-        val dbSrc = File(srcDir, "sqlite")
-        if (dbSrc.exists()) {
-            AppDataManager.restore(dbSrc)
-        }
-        val hawkSrc = File(srcDir, "hawk")
-        if (hawkSrc.exists()) {
-            val raw = FileUtils.readSimple(hawkSrc).toString(Charsets.UTF_8)
-            val json = JSONObject(raw)
-            val editor = context.getSharedPreferences("Hawk2", Context.MODE_PRIVATE).edit()
-            val keys = json.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                editor.putString(k, json.optString(k))
-            }
-            editor.commit()
-        }
-        val wpSrc = File(srcDir, "wp")
-        if (wpSrc.exists()) {
-            FileUtils.copyFile(wpSrc, File(context.filesDir, "wp"))
-        }
-        Toast.makeText(context, "恢复成功，即将重启应用生效...", Toast.LENGTH_SHORT).show()
-        DefaultConfig.restartApp()
-    } catch (t: Throwable) {
-        Toast.makeText(context, "恢复失败：${t.message}", Toast.LENGTH_SHORT).show()
     }
 }

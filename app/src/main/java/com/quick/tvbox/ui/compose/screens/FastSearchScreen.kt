@@ -27,15 +27,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,14 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.lzy.okgo.OkGo
 import com.quick.tvbox.api.ApiConfig
-import com.quick.tvbox.bean.AbsXml
-import com.quick.tvbox.bean.Movie
-import com.quick.tvbox.catvod.crawler.JsLoader
-import com.quick.tvbox.event.AppEvent
-import com.quick.tvbox.event.AppEventBus
-import com.quick.tvbox.event.RefreshEvent
 import com.quick.tvbox.ui.compose.components.MediaPosterCard
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvFilterChip
@@ -61,12 +51,7 @@ import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.SearchHelper
-import com.quick.tvbox.viewmodel.SourceViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import com.quick.tvbox.viewmodel.SearchViewModel
 
 /**
  * 快速聚合同名搜片页（原 FastSearchActivity）：
@@ -78,106 +63,36 @@ import kotlinx.coroutines.sync.withPermit
 fun FastSearchScreen(
     initialKeyword: String,
     onNavigateDetail: (sourceKey: String, vodId: String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    config: ApiConfig = ApiConfig.get()
 ) {
-    val vm: SourceViewModel = viewModel()
+    val vm: SearchViewModel = viewModel()
     val wordCandidates = remember(initialKeyword) {
         SearchHelper.splitWords(initialKeyword.trim()).distinct().filter { it.isNotEmpty() }
     }
     var activeWord by rememberSaveable(initialKeyword) {
         mutableStateOf(wordCandidates.firstOrNull() ?: initialKeyword.trim())
     }
-    var selectedSourceFilter by rememberSaveable { mutableStateOf("_ALL_") }
-
-    val scope = rememberCoroutineScope()
-    val allHits = remember { mutableStateListOf<Movie.Video>() }
-    var pendingCount by remember { mutableIntStateOf(0) }
-    var fastSearchJob by remember { mutableStateOf<Job?>(null) }
-
-    fun stopActiveFastSearch() {
-        fastSearchJob?.cancel()
-        fastSearchJob = null
-        pendingCount = 0
-        try {
-            OkGo.getInstance().cancelTag("search")
-            JsLoader.stopAll()
-        } catch (_: Throwable) {
-        }
-        if (activeWord.isNotBlank() && allHits.isNotEmpty()) {
-            NavSessionStore.cachedFastSearchWord = activeWord
-            NavSessionStore.cachedFastSearchHits = allHits.toList()
-        }
+    var requestId by rememberSaveable(initialKeyword) { mutableIntStateOf(0) }
+    val session = remember(config, activeWord, requestId) {
+        vm.session(config, activeWord, quick = true, requestId = requestId)
     }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            stopActiveFastSearch()
-        }
+    val allHits = session.hits
+    val pendingCount = session.remaining
+    var selectedSourceFilter by rememberSaveable(session) { mutableStateOf("") }
+    LaunchedEffect(session) {
+        // 导航恢复时 rememberSaveable 可能带回旧订阅的站点筛选，只接受当前缓存中的站点。
+        if (allHits.none { it.sourceKey == selectedSourceFilter }) selectedSourceFilter = ""
+        vm.resumeSearch(session)
     }
-
-    LaunchedEffect(Unit) {
-        AppEventBus.events.collect { ev ->
-            if (ev is AppEvent.Refresh &&
-                (ev.type == RefreshEvent.TYPE_QUICK_SEARCH_RESULT || ev.type == RefreshEvent.TYPE_SEARCH_RESULT)
-            ) {
-                val xml = ev.obj as? AbsXml
-                xml?.movie?.videoList?.forEach { v ->
-                    if (!v.id.isNullOrEmpty()) allHits.add(v)
-                }
-                if (activeWord.isNotBlank() && allHits.isNotEmpty()) {
-                    NavSessionStore.cachedFastSearchWord = activeWord
-                    NavSessionStore.cachedFastSearchHits = allHits.toList()
-                }
-                if (pendingCount > 0) pendingCount--
-            }
-        }
-    }
-
-    LaunchedEffect(activeWord) {
-        if (activeWord.isNotBlank() &&
-            NavSessionStore.cachedFastSearchWord == activeWord &&
-            NavSessionStore.cachedFastSearchHits.isNotEmpty()
-        ) {
-            allHits.clear()
-            allHits.addAll(NavSessionStore.cachedFastSearchHits)
-            pendingCount = 0
-            return@LaunchedEffect
-        }
-        stopActiveFastSearch()
-        allHits.clear()
-        selectedSourceFilter = "_ALL_"
-        if (activeWord.isBlank()) return@LaunchedEffect
-        NavSessionStore.cachedFastSearchWord = activeWord
-        NavSessionStore.cachedFastSearchHits = emptyList()
-
-        val checked = SearchHelper.getSourcesForSearch() ?: HashMap()
-        val sources = ApiConfig.get().sourceBeanList
-            ?.filter { it.isSearchable && it.isQuickSearch && checked.containsKey(it.key) }
-            .orEmpty()
-        pendingCount = sources.size
-        fastSearchJob = scope.launch {
-            val sem = Semaphore(5)
-            sources.forEach { sb ->
-                launch(Dispatchers.IO) {
-                    sem.withPermit {
-                        try {
-                            vm.getQuickSearch(sb.key, activeWord)
-                        } catch (_: Throwable) {
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    val sourceCounts by remember {
+    val sourceCounts by remember(session) {
         derivedStateOf {
             allHits.groupingBy { it.sourceKey.orEmpty() }.eachCount()
         }
     }
-    val displayedVideos by remember {
+    val displayedVideos by remember(session) {
         derivedStateOf {
-            if (selectedSourceFilter == "_ALL_") allHits.toList()
+            if (selectedSourceFilter.isEmpty()) allHits.toList()
             else allHits.filter { it.sourceKey == selectedSourceFilter }
         }
     }
@@ -219,7 +134,10 @@ fun FastSearchScreen(
                     TvFilterChip(
                         text = word,
                         selected = word == activeWord,
-                        onClick = { activeWord = word }
+                        onClick = {
+                            if (word == activeWord && pendingCount == 0) requestId++
+                            activeWord = word
+                        }
                     )
                 }
             }
@@ -247,7 +165,12 @@ fun FastSearchScreen(
                     modifier = modifier
                 ) {
                     Text(
-                        text = if (pendingCount > 0) "正在全网并发检索「$activeWord」..." else "暂无匹配的影视资源",
+                        text = when {
+                            pendingCount > 0 -> "正在全网并发检索「$activeWord」..."
+                            session.keys.isEmpty() -> "没有可快速搜索的站点，请检查订阅和搜源勾选"
+                            session.failures == session.keys.size -> "站点请求失败或超时，请点击搜索词重试"
+                            else -> "暂无匹配的影视资源"
+                        },
                         color = Color(0x88FFFFFF),
                         fontSize = 15.sp
                     )
@@ -266,14 +189,13 @@ fun FastSearchScreen(
                         key = { idx, v -> "${v.sourceKey}_${v.id}_$idx" },
                         contentType = { _, _ -> "poster" }
                     ) { _, vod ->
-                        val sName = ApiConfig.get().getSource(vod.sourceKey)?.name ?: vod.sourceKey
+                        val sName = config.getSource(vod.sourceKey)?.name ?: vod.sourceKey
                         MediaPosterCard(
                             title = vod.name ?: "",
                             picUrl = vod.pic,
                             note = vod.note,
                             sourceBadge = sName,
                             onClick = {
-                                stopActiveFastSearch()
                                 NavSessionStore.prepareDetailHint(vod.name, vod.pic)
                                 onNavigateDetail(vod.sourceKey.orEmpty(), vod.id.orEmpty())
                             }
@@ -290,15 +212,15 @@ fun FastSearchScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                item(key = "_ALL_") {
+                item(key = "") {
                     TvFilterChip(
                         text = "全部 (${allHits.size})",
-                        selected = selectedSourceFilter == "_ALL_",
-                        onClick = { selectedSourceFilter = "_ALL_" }
+                        selected = selectedSourceFilter.isEmpty(),
+                        onClick = { selectedSourceFilter = "" }
                     )
                 }
                 items(sourceEntries, key = { it.key }) { (sKey, count) ->
-                    val sName = ApiConfig.get().getSource(sKey)?.name ?: sKey
+                    val sName = config.getSource(sKey)?.name ?: sKey
                     TvFilterChip(
                         text = "$sName ($count)",
                         selected = selectedSourceFilter == sKey,
@@ -321,10 +243,10 @@ fun FastSearchScreen(
                         .background(Color(0x88161924), RoundedCornerShape(12.dp))
                         .padding(10.dp)
                 ) {
-                    item(key = "_ALL_") {
+                    item(key = "") {
                         TvFocusableSurface(
-                            onClick = { selectedSourceFilter = "_ALL_" },
-                            selected = selectedSourceFilter == "_ALL_",
+                            onClick = { selectedSourceFilter = "" },
+                            selected = selectedSourceFilter.isEmpty(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -337,7 +259,7 @@ fun FastSearchScreen(
                         }
                     }
                     items(sourceEntries, key = { it.key }) { (sKey, count) ->
-                        val sName = ApiConfig.get().getSource(sKey)?.name ?: sKey
+                        val sName = config.getSource(sKey)?.name ?: sKey
                         TvFocusableSurface(
                             onClick = { selectedSourceFilter = sKey },
                             selected = selectedSourceFilter == sKey,

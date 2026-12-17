@@ -42,7 +42,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -65,8 +64,9 @@ object OfflineDownloadManager {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val gson = Gson()
 
-    private val runningJobs = ConcurrentHashMap<String, Job>()
-    private val pausedByUser = ConcurrentHashMap<String, Boolean>()
+    // 队列变更、选取和登记任务均在同一个串行 IO 调度器上执行；网络传输仍使用普通 IO 池。
+    private val queueDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val runningJobs = mutableMapOf<String, Job>()
 
     @Volatile
     private var initialized = false
@@ -89,7 +89,7 @@ object OfflineDownloadManager {
     fun ensureInitialized() {
         if (initialized) return
         initialized = true
-        scope.launch {
+        scope.launch(queueDispatcher) {
             try {
                 // 进程重启后将上次未正常收尾的运行态任务统一置为已暂停，避免假死态
                 dao.resetInFlightToPaused()
@@ -133,56 +133,49 @@ object OfflineDownloadManager {
         return file.listFiles()?.sumOf { computeDirBytes(it) } ?: 0L
     }
 
-    /**
-     * 批量添加选集到离线缓存队列
-     * @return 本次实际新增或重新激活的任务数
-     */
+    private fun updateQueue(action: () -> Unit) {
+        ensureInitialized()
+        scope.launch(queueDispatcher) {
+            action()
+            pumpQueue()
+        }
+    }
+
+    /** 在后台批量入队，主线程回调实际新增或重新激活的任务数。 */
     fun enqueueEpisodes(
         sourceKey: String,
         vodInfo: VodInfo,
         playFlag: String,
-        episodeIndices: List<Int>
-    ): Int {
-        ensureInitialized()
-        val series = vodInfo.seriesMap?.get(playFlag).orEmpty()
-        if (series.isEmpty() || episodeIndices.isEmpty()) return 0
-
-        val sourceName = ApiConfig.get().getSource(sourceKey)?.name ?: sourceKey
+        episodeIndices: List<Int>,
+        onAdded: (Int) -> Unit
+    ) {
+        // 选集顺序可能在详情页发生反转，先固定本次点击的快照。
+        val series = vodInfo.seriesMap?.get(playFlag).orEmpty().toList()
         val vodId = vodInfo.id.orEmpty()
         val vodName = vodInfo.name?.takeIf { it.isNotBlank() } ?: "未知剧集"
         val vodPic = vodInfo.pic.orEmpty()
-        val now = System.currentTimeMillis()
-
-        val toUpsert = ArrayList<DownloadTaskEntity>()
-        for (idx in episodeIndices.distinct().sorted()) {
-            if (idx !in series.indices) continue
-            val ep = series[idx]
-            val epName = ep.name?.takeIf { it.isNotBlank() } ?: "第${idx + 1}集"
-            val rawUrl = ep.url.orEmpty()
-            if (rawUrl.isEmpty()) continue
-
-            val taskId = buildTaskId(sourceKey, vodId, playFlag, idx)
-            val existing = dao.getById(taskId)
-            if (existing != null) {
-                if (existing.isCompleted && localFileExists(existing.localPlayPath)) {
-                    continue
-                }
-                if (existing.isActive && runningJobs.containsKey(taskId)) {
-                    continue
-                }
-                pausedByUser.remove(taskId)
-                toUpsert.add(
+        updateQueue {
+            val sourceName = ApiConfig.get().getSource(sourceKey)?.name ?: sourceKey
+            val now = System.currentTimeMillis()
+            val existingTasks = dao.getByVod(sourceKey, vodId).associateBy { it.taskId }
+            val root = getDownloadRootDir()
+            val toUpsert = episodeIndices.distinct().sorted().mapNotNull { idx ->
+                val ep = series.getOrNull(idx) ?: return@mapNotNull null
+                val rawUrl = ep.url.orEmpty().ifEmpty { return@mapNotNull null }
+                val taskId = buildTaskId(sourceKey, vodId, playFlag, idx)
+                val existing = existingTasks[taskId]
+                if (existing != null) {
+                    if (existing.isActive || (existing.isCompleted && hasLocalEpisode(existing))) {
+                        return@mapNotNull null
+                    }
                     existing.copy(
+                        resolvedMediaUrl = if (existing.isCompleted) "" else existing.resolvedMediaUrl,
                         status = DownloadTaskEntity.STATUS_QUEUED,
                         speedBytesPerSec = 0L,
                         errorMsg = "",
                         updatedAt = now
                     )
-                )
-            } else {
-                val saveDir = File(getDownloadRootDir(), taskId).apply { mkdirs() }
-                pausedByUser.remove(taskId)
-                toUpsert.add(
+                } else {
                     DownloadTaskEntity(
                         taskId = taskId,
                         sourceKey = sourceKey,
@@ -191,148 +184,108 @@ object OfflineDownloadManager {
                         vodName = vodName,
                         vodPic = vodPic,
                         playFlag = playFlag,
-                        episodeName = epName,
+                        episodeName = ep.name?.takeIf { it.isNotBlank() } ?: "第${idx + 1}集",
                         episodeIndex = idx,
                         rawEpisodeUrl = rawUrl,
-                        saveDirPath = saveDir.absolutePath,
+                        saveDirPath = File(root, taskId).absolutePath,
                         createdAt = now,
                         updatedAt = now
                     )
-                )
-            }
-        }
-
-        if (toUpsert.isNotEmpty()) {
-            scope.launch {
-                dao.upsertAll(toUpsert)
-                pumpQueue()
-            }
-        }
-        return toUpsert.size
-    }
-
-    fun pauseTask(taskId: String) {
-        ensureInitialized()
-        pausedByUser[taskId] = true
-        runningJobs.remove(taskId)?.cancel()
-        scope.launch {
-            dao.updateStatus(taskId, DownloadTaskEntity.STATUS_PAUSED)
-            refreshNotificationOrStop()
-            pumpQueue()
-        }
-    }
-
-    fun resumeTask(taskId: String) {
-        ensureInitialized()
-        pausedByUser.remove(taskId)
-        scope.launch {
-            val task = dao.getById(taskId) ?: return@launch
-            if (task.isCompleted && localFileExists(task.localPlayPath)) return@launch
-            dao.updateStatus(taskId, DownloadTaskEntity.STATUS_QUEUED, errorMsg = "")
-            pumpQueue()
-        }
-    }
-
-    fun retryTask(taskId: String) {
-        ensureInitialized()
-        pausedByUser.remove(taskId)
-        scope.launch {
-            val task = dao.getById(taskId) ?: return@launch
-            // 重试时清空可能已过期的临时鉴权播放直链，重新走 Spider 解析最新直链，同时保留已下载分片/字节做续传
-            dao.upsert(
-                task.copy(
-                    resolvedMediaUrl = "",
-                    status = DownloadTaskEntity.STATUS_QUEUED,
-                    speedBytesPerSec = 0L,
-                    errorMsg = "",
-                    updatedAt = System.currentTimeMillis()
-                )
-            )
-            pumpQueue()
-        }
-    }
-
-    fun pauseAll() {
-        ensureInitialized()
-        scope.launch {
-            val all = dao.getAll()
-            all.filter { it.isActive }.forEach { t ->
-                pausedByUser[t.taskId] = true
-                runningJobs.remove(t.taskId)?.cancel()
-                dao.updateStatus(t.taskId, DownloadTaskEntity.STATUS_PAUSED)
-            }
-            DownloadForegroundService.stopIfRunning()
-        }
-    }
-
-    fun resumeAll() {
-        ensureInitialized()
-        scope.launch {
-            val all = dao.getAll()
-            all.filter {
-                it.status == DownloadTaskEntity.STATUS_PAUSED || it.status == DownloadTaskEntity.STATUS_FAILED
-            }.forEach { t ->
-                pausedByUser.remove(t.taskId)
-                dao.updateStatus(t.taskId, DownloadTaskEntity.STATUS_QUEUED, errorMsg = "")
-            }
-            pumpQueue()
-        }
-    }
-
-    fun deleteTask(taskId: String) {
-        ensureInitialized()
-        pausedByUser[taskId] = true
-        runningJobs.remove(taskId)?.cancel()
-        scope.launch {
-            val task = dao.getById(taskId)
-            dao.deleteById(taskId)
-            val dir = if (!task?.saveDirPath.isNullOrEmpty()) {
-                File(task!!.saveDirPath)
-            } else {
-                File(getDownloadRootDir(), taskId)
-            }
-            FileUtils.recursiveDelete(dir)
-            refreshNotificationOrStop()
-            pumpQueue()
-        }
-    }
-
-    fun deleteSeries(sourceKey: String, vodId: String) {
-        ensureInitialized()
-        scope.launch {
-            val list = dao.getByVod(sourceKey, vodId)
-            list.forEach { t ->
-                pausedByUser[t.taskId] = true
-                runningJobs.remove(t.taskId)?.cancel()
-                val dir = if (t.saveDirPath.isNotEmpty()) File(t.saveDirPath) else File(getDownloadRootDir(), t.taskId)
-                FileUtils.recursiveDelete(dir)
-            }
-            dao.deleteByVod(sourceKey, vodId)
-            refreshNotificationOrStop()
-            pumpQueue()
-        }
-    }
-
-    @Synchronized
-    private fun pumpQueue() {
-        scope.launch {
-            while (runningJobs.size < MAX_CONCURRENT_TASKS) {
-                val next = dao.getQueuedTasks().firstOrNull { !runningJobs.containsKey(it.taskId) } ?: break
-                pausedByUser.remove(next.taskId)
-                val job = scope.launch {
-                    executeTask(next.taskId)
                 }
-                runningJobs[next.taskId] = job
             }
-            refreshNotificationOrStop()
+            if (toUpsert.isNotEmpty()) dao.upsertAll(toUpsert)
+            mainHandler.post { onAdded(toUpsert.size) }
         }
+    }
+
+    fun pauseTask(taskId: String) = updateQueue {
+        if (dao.getById(taskId)?.isActive != true) return@updateQueue
+        runningJobs[taskId]?.cancel()
+        dao.updateStatus(taskId, DownloadTaskEntity.STATUS_PAUSED)
+    }
+
+    fun resumeTask(taskId: String) = updateQueue {
+        if (dao.getById(taskId)?.status != DownloadTaskEntity.STATUS_PAUSED) return@updateQueue
+        dao.updateStatus(taskId, DownloadTaskEntity.STATUS_QUEUED)
+    }
+
+    fun retryTask(taskId: String) = updateQueue {
+        val task = dao.getById(taskId) ?: return@updateQueue
+        if (task.isActive || (task.isCompleted && hasLocalEpisode(task, verifySegments = true))) return@updateQueue
+        // 重试时重新解析可能已过期的鉴权直链，同时保留已有分片/字节做续传。
+        dao.upsert(
+            task.copy(
+                resolvedMediaUrl = "",
+                status = DownloadTaskEntity.STATUS_QUEUED,
+                speedBytesPerSec = 0L,
+                errorMsg = "",
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun pauseAll() = updateQueue {
+        runningJobs.values.forEach { it.cancel() }
+        dao.resetInFlightToPaused()
+    }
+
+    fun resumeAll() = updateQueue {
+        dao.getAll().filter {
+            it.status == DownloadTaskEntity.STATUS_PAUSED || it.status == DownloadTaskEntity.STATUS_FAILED
+        }.forEach { t ->
+            dao.updateStatus(t.taskId, DownloadTaskEntity.STATUS_QUEUED)
+        }
+    }
+
+    fun deleteTask(taskId: String) = updateQueue {
+        val task = dao.getById(taskId) ?: return@updateQueue
+        runningJobs[taskId]?.cancel()
+        dao.deleteById(taskId)
+        FileUtils.recursiveDelete(taskDirectory(task))
+    }
+
+    /** 仅删除确认时已经展示且状态未变的缓存；弹窗期间新完成或重新排队的集也要保留。 */
+    fun deleteCompletedSeries(snapshot: List<DownloadTaskEntity>, onDeleted: (Int) -> Unit) = updateQueue {
+        val first = snapshot.firstOrNull() ?: return@updateQueue
+        val confirmed = snapshot.associateBy { it.taskId }
+        val deleted = dao.getByVod(first.sourceKey, first.vodId).count { current ->
+            if (current.status != DownloadTaskEntity.STATUS_COMPLETED || confirmed[current.taskId] != current) {
+                return@count false
+            }
+            val dir = taskDirectory(current)
+            FileUtils.recursiveDelete(dir)
+            if (dir.exists()) return@count false
+            dao.deleteById(current.taskId)
+            true
+        }
+        mainHandler.post { onDeleted(deleted) }
+    }
+
+    private fun taskDirectory(task: DownloadTaskEntity): File =
+        if (task.saveDirPath.isNotEmpty()) File(task.saveDirPath) else File(getDownloadRootDir(), task.taskId)
+
+    private fun pumpQueue() {
+        if (runningJobs.size < MAX_CONCURRENT_TASKS) {
+            for (next in dao.getQueuedTasks()) {
+                if (runningJobs.size >= MAX_CONCURRENT_TASKS) break
+                val taskId = next.taskId
+                if (taskId in runningJobs) continue
+                val job = scope.launch(queueDispatcher) { executeTask(taskId) }
+                runningJobs[taskId] = job
+                // cancel 不代表阻塞中的读取已结束。旧任务彻底退出后，才允许同一断点再次被写入。
+                job.invokeOnCompletion {
+                    updateQueue { runningJobs.remove(taskId) }
+                }
+            }
+        }
+        refreshNotificationOrStop()
     }
 
     private suspend fun executeTask(taskId: String) {
         try {
             var task = dao.getById(taskId) ?: return
-            val saveDir = File(task.saveDirPath.ifEmpty { File(getDownloadRootDir(), taskId).absolutePath })
-            if (!saveDir.exists()) saveDir.mkdirs()
+            val saveDir = taskDirectory(task)
+            check(saveDir.isDirectory || saveDir.mkdirs()) { "创建缓存目录失败" }
 
             // 1. 解析真实播放地址与请求头
             var mediaUrl = task.resolvedMediaUrl
@@ -367,7 +320,7 @@ object OfflineDownloadManager {
             }
 
             // 2. 探测流类型（HLS M3U8 vs 直链大文件）；若鉴权过期返回 401/403 则自动重解析一次
-            var probe = probeStreamKind(mediaUrl, headers)
+            var probe = withContext(Dispatchers.IO) { probeStreamKind(mediaUrl, headers) }
             if (probe.httpCode in listOf(401, 403, 410) && task.rawEpisodeUrl.isNotBlank()) {
                 val refreshed = resolveEpisodePlayableUrl(task)
                 if (refreshed != null && refreshed.url.isNotBlank()) {
@@ -376,10 +329,11 @@ object OfflineDownloadManager {
                     task = task.copy(
                         resolvedMediaUrl = mediaUrl,
                         headersJson = gson.toJson(headers),
+                        status = DownloadTaskEntity.STATUS_DOWNLOADING,
                         updatedAt = System.currentTimeMillis()
                     )
                     dao.upsert(task)
-                    probe = probeStreamKind(mediaUrl, headers)
+                    probe = withContext(Dispatchers.IO) { probeStreamKind(mediaUrl, headers) }
                 }
             }
 
@@ -388,37 +342,19 @@ object OfflineDownloadManager {
                 return
             }
 
-            if (probe.isHls) {
-                downloadHlsStream(
-                    task = task,
-                    playlistUrl = probe.finalUrl.ifEmpty { mediaUrl },
-                    initialPlaylistBody = probe.playlistPreview,
-                    headers = headers,
-                    saveDir = saveDir
-                )
-            } else {
-                downloadDirectStream(
-                    task = task,
-                    mediaUrl = mediaUrl,
-                    headers = headers,
-                    saveDir = saveDir
-                )
+            withContext(Dispatchers.IO) {
+                if (probe.isHls) {
+                    downloadHlsStream(task, probe.finalUrl.ifEmpty { mediaUrl }, probe.playlistPreview, headers, saveDir)
+                } else {
+                    downloadDirectStream(task, mediaUrl, headers, saveDir)
+                }
             }
-        } catch (_: CancellationException) {
-            if (pausedByUser[taskId] == true) {
-                dao.updateStatus(taskId, DownloadTaskEntity.STATUS_PAUSED)
-            }
+        } catch (ce: CancellationException) {
+            // 暂停/删除已在队列线程写入最终状态，旧任务不得再次覆盖。
+            throw ce
         } catch (t: Throwable) {
-            if (pausedByUser[taskId] == true) {
-                dao.updateStatus(taskId, DownloadTaskEntity.STATUS_PAUSED)
-            } else {
-                failTask(taskId, t.message?.take(120) ?: "下载异常中断")
-            }
-        } finally {
-            runningJobs.remove(taskId)
-            pausedByUser.remove(taskId)
-            refreshNotificationOrStop()
-            pumpQueue()
+            coroutineContext.ensureActive()
+            failTask(taskId, t.message?.take(120) ?: "下载异常中断")
         }
     }
 
@@ -434,11 +370,12 @@ object OfflineDownloadManager {
                     lateinit var resolver: PlayUrlResolver
                     resolver = PlayUrlResolver(
                         hostActivityProvider = { null },
+                        forDownload = true,
                         onStatus = { tip, isErr ->
                             if (isErr && !completed) {
                                 completed = true
                                 resolver.release()
-                                cont.resume(null)
+                                cont.resumeWith(Result.failure(IllegalStateException(tip)))
                             }
                         },
                         onResolved = { media ->
@@ -488,37 +425,20 @@ object OfflineDownloadManager {
             }
             downloadHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 val code = resp.code()
-                if (!resp.isSuccessful && code != 206) {
+                if (code != 200 && code != 206) {
                     return StreamProbeResult(ok = false, httpCode = code, errorMsg = "HTTP $code")
                 }
                 val finalUrl = resp.request().url().toString()
-                val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
-                if (looksLikeM3u8 || ct.contains("mpegurl") || finalUrl.lowercase(Locale.ROOT).contains(".m3u8")) {
-                    val bodyStr = resp.body()?.string().orEmpty()
-                    if (bodyStr.trimStart().startsWith("#EXTM3U")) {
-                        return StreamProbeResult(
-                            ok = true,
-                            isHls = true,
-                            httpCode = code,
-                            finalUrl = finalUrl,
-                            playlistPreview = bodyStr
-                        )
-                    }
-                }
-                val peekBytes = resp.body()?.bytes() ?: ByteArray(0)
-                val headStr = String(peekBytes, 0, minOf(peekBytes.size, 64), Charsets.UTF_8).trimStart()
-                if (headStr.startsWith("#EXTM3U")) {
-                    // 重新完整拉取 M3U8 文本
-                    val fullBody = fetchText(finalUrl, headers)
-                    return StreamProbeResult(
-                        ok = true,
-                        isHls = true,
-                        httpCode = code,
-                        finalUrl = finalUrl,
-                        playlistPreview = fullBody
-                    )
-                }
-                StreamProbeResult(ok = true, isHls = false, httpCode = code, finalUrl = finalUrl)
+                val isHls = resp.isPlaylistProbe() ||
+                    (code == 206 && (looksLikeM3u8 || finalUrl.contains(".m3u8", ignoreCase = true)))
+                StreamProbeResult(
+                    ok = true,
+                    isHls = isHls,
+                    httpCode = code,
+                    finalUrl = finalUrl,
+                    // 206 即使声明了 mpegurl 也必须在关闭探测请求后无 Range 重取。
+                    playlistPreview = if (isHls && code == 200) resp.readPlaylist() else null
+                )
             }
         } catch (t: Throwable) {
             StreamProbeResult(ok = false, errorMsg = t.message ?: "网络探测失败")
@@ -538,44 +458,37 @@ object OfflineDownloadManager {
         val finalFile = File(saveDir, "video$ext")
         val partFile = File(saveDir, "video$ext.part")
 
-        var downloaded = if (partFile.exists()) partFile.length() else 0L
-        val reqBuilder = buildRequest(mediaUrl, headers)
-        if (downloaded > 0L) {
-            reqBuilder.header("Range", "bytes=$downloaded-")
+        fun request(offset: Long): Response {
+            val builder = buildRequest(mediaUrl, headers).header("Accept-Encoding", "identity")
+            if (offset > 0) builder.header("Range", "bytes=$offset-")
+            return downloadHttpClient.newCall(builder.build()).execute()
         }
 
-        downloadHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            val code = resp.code()
-            if (code == 416 && downloaded > 0L) {
-                // 已下载字节已到达文件末尾
-                if (finalFile.exists()) finalFile.delete()
-                partFile.renameTo(finalFile)
-                markCompleted(
-                    task = task,
-                    streamType = DownloadTaskEntity.STREAM_DIRECT,
-                    downloadedBytes = finalFile.length(),
-                    totalBytes = finalFile.length(),
-                    totalSegments = 1,
-                    localFile = finalFile
-                )
-                return
+        var offset = if (partFile.isFile) partFile.length() else 0L
+        var response = request(offset)
+        if (offset > 0 && (response.code() == 206 || response.code() == 416) &&
+            response.validatedTransferSize(offset, task.totalBytes) == null
+        ) {
+            // 断点与服务端范围不一致：只重试一次整文件请求，在确认响应可用前保留旧断点。
+            response.close()
+            coroutineContext.ensureActive()
+            offset = 0L
+            response = request(offset)
+        }
+        val downloaded = response.use { resp ->
+            val total = resp.validatedTransferSize(offset, task.totalBytes)
+                ?: error("直链下载响应或范围无效 (HTTP ${resp.code()})")
+            coroutineContext.ensureActive()
+            if (resp.code() == 416) return@use total
+            check(resp.header("Content-Encoding", "identity").equals("identity", ignoreCase = true)) {
+                "直链响应编码不支持断点续传"
             }
-            if (!resp.isSuccessful && code != 206) {
-                throw IllegalStateException("下载直链响应错误 HTTP $code")
-            }
-
-            val appendMode = (code == 206 && downloaded > 0L)
-            if (!appendMode) {
-                downloaded = 0L
-            }
-            val body = resp.body() ?: throw IllegalStateException("响应体为空")
-            val contentLen = body.contentLength()
-            val total = if (contentLen > 0L) downloaded + contentLen else -1L
-
+            val appendMode = resp.code() == 206 && offset > 0
+            if (appendMode) check(partFile.length() == offset) { "本地断点已变化，请重试" }
+            var written = if (appendMode) offset else 0L
+            val body = resp.body() ?: error("响应体为空")
             var lastReportMs = System.currentTimeMillis()
             var windowBytes = 0L
-            var currentSpeed = 0L
-
             body.byteStream().use { input ->
                 FileOutputStream(partFile, appendMode).use { output ->
                     val buffer = ByteArray(32 * 1024)
@@ -583,51 +496,31 @@ object OfflineDownloadManager {
                         coroutineContext.ensureActive()
                         val read = input.read(buffer)
                         if (read == -1) break
+                        check(total < 0 || read <= total - written) { "直链数据超出声明范围" }
                         output.write(buffer, 0, read)
-                        downloaded += read
+                        written += read
                         windowBytes += read
-
                         val now = System.currentTimeMillis()
                         val elapsed = now - lastReportMs
                         if (elapsed >= 600L) {
-                            currentSpeed = (windowBytes * 1000L) / elapsed
-                            val permille = if (total > 0L) {
-                                ((downloaded * 1000L) / total).toInt().coerceIn(0, 999)
-                            } else 0
-                            dao.updateProgress(
-                                taskId = task.taskId,
-                                status = DownloadTaskEntity.STATUS_DOWNLOADING,
-                                downloadedBytes = downloaded,
-                                totalBytes = total,
-                                completedSegments = 0,
-                                totalSegments = 1,
-                                progressPermille = permille,
-                                speedBytesPerSec = currentSpeed,
-                                updatedAt = now
-                            )
-                            refreshNotificationOrStop()
+                            reportProgress(task.taskId, written, total, 0, 1, windowBytes * 1000L / elapsed)
                             windowBytes = 0L
                             lastReportMs = now
                         }
                     }
-                    output.flush()
                 }
             }
-
-            if (finalFile.exists()) finalFile.delete()
-            if (!partFile.renameTo(finalFile)) {
-                FileUtils.copyFile(partFile, finalFile)
-                partFile.delete()
-            }
-            markCompleted(
-                task = task,
-                streamType = DownloadTaskEntity.STREAM_DIRECT,
-                downloadedBytes = finalFile.length(),
-                totalBytes = finalFile.length(),
-                totalSegments = 1,
-                localFile = finalFile
-            )
+            check(total < 0 || written == total) { "直链文件下载不完整" }
+            written
         }
+        markCompleted(
+            task = task,
+            streamType = DownloadTaskEntity.STREAM_DIRECT,
+            downloadedBytes = downloaded,
+            totalSegments = 1,
+            tempFile = partFile,
+            localFile = finalFile
+        )
     }
 
     private data class HlsSegmentJob(
@@ -648,10 +541,6 @@ object OfflineDownloadManager {
     ) {
         var currentBaseUrl = playlistUrl
         var m3u8Content = initialPlaylistBody ?: fetchText(currentBaseUrl, headers)
-        if (!m3u8Content.trimStart().startsWith("#EXTM3U")) {
-            throw IllegalStateException("无效的 M3U8 索引内容")
-        }
-
         // 1. 若为 Master 多码率主索引，自动挑选最高带宽子流
         var depth = 0
         while (m3u8Content.contains("#EXT-X-STREAM-INF") && depth < 3) {
@@ -763,10 +652,6 @@ object OfflineDownloadManager {
             rewrittenLines.add("#EXT-X-ENDLIST")
         }
 
-        // 先写入离线 M3U8 索引草稿（恢复续传和全部下完转正均可直接用）
-        val localM3u8 = File(saveDir, "local_index.m3u8")
-        localM3u8.writeText(rewrittenLines.joinToString("\n"), Charsets.UTF_8)
-
         val totalSegs = segmentJobs.size
         val completedSegs = AtomicInteger(0)
         val cumulativeBytes = AtomicLong(0L)
@@ -777,7 +662,7 @@ object OfflineDownloadManager {
         val pendingJobs = ArrayList<HlsSegmentJob>()
         for (job in segmentJobs) {
             val f = File(saveDir, job.localFileName)
-            if (f.exists() && f.length() > 0L) {
+            if (f.isFile && f.length() > 0L) {
                 completedSegs.incrementAndGet()
                 cumulativeBytes.addAndGet(f.length())
             } else {
@@ -785,17 +670,7 @@ object OfflineDownloadManager {
             }
         }
 
-        dao.updateProgress(
-            taskId = task.taskId,
-            status = DownloadTaskEntity.STATUS_DOWNLOADING,
-            downloadedBytes = cumulativeBytes.get(),
-            totalBytes = -1L,
-            completedSegments = completedSegs.get(),
-            totalSegments = totalSegs,
-            progressPermille = ((completedSegs.get() * 1000) / totalSegs).coerceIn(0, 999),
-            speedBytesPerSec = 0L
-        )
-        refreshNotificationOrStop()
+        reportProgress(task.taskId, cumulativeBytes.get(), -1L, completedSegs.get(), totalSegs, 0L)
 
         // 3. 4 路并发下载缺失分片（单分片支持 3 次瞬态重试）
         if (pendingJobs.isNotEmpty()) {
@@ -820,19 +695,7 @@ object OfflineDownloadManager {
                             if (elapsed >= 600L && lastReportMs.compareAndSet(prev, now)) {
                                 windowBytes.addAndGet(-winNow)
                                 val speed = (winNow * 1000L) / elapsed
-                                val permille = ((doneNow * 1000) / totalSegs).coerceIn(0, 999)
-                                dao.updateProgress(
-                                    taskId = task.taskId,
-                                    status = DownloadTaskEntity.STATUS_DOWNLOADING,
-                                    downloadedBytes = totalBytesNow,
-                                    totalBytes = -1L,
-                                    completedSegments = doneNow,
-                                    totalSegments = totalSegs,
-                                    progressPermille = permille,
-                                    speedBytesPerSec = speed,
-                                    updatedAt = now
-                                )
-                                refreshNotificationOrStop()
+                                reportProgress(task.taskId, totalBytesNow, -1L, doneNow, totalSegs, speed)
                             }
                         }
                     }
@@ -840,13 +703,19 @@ object OfflineDownloadManager {
             }
         }
 
+        coroutineContext.ensureActive()
+        val localM3u8 = File(saveDir, "local_index.m3u8")
+        val tmpIndex = File(saveDir, "local_index.m3u8.tmp")
+        val indexBytes = rewrittenLines.joinToString("\n").toByteArray(Charsets.UTF_8)
+        tmpIndex.writeBytes(indexBytes)
         markCompleted(
             task = task,
             streamType = DownloadTaskEntity.STREAM_HLS,
             downloadedBytes = cumulativeBytes.get(),
-            totalBytes = cumulativeBytes.get(),
             totalSegments = totalSegs,
-            localFile = localM3u8
+            tempFile = tmpIndex,
+            localFile = localM3u8,
+            expectedFileBytes = indexBytes.size.toLong()
         )
     }
 
@@ -863,9 +732,7 @@ object OfflineDownloadManager {
                 if (tmpFile.exists()) tmpFile.delete()
                 val req = buildRequest(url, headers).build()
                 downloadHttpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("分片响应 HTTP ${resp.code()}")
-                    }
+                    val expected = resp.validatedTransferSize() ?: error("分片响应不完整 (HTTP ${resp.code()})")
                     val body = resp.body() ?: throw IllegalStateException("分片数据为空")
                     var written = 0L
                     body.byteStream().use { input ->
@@ -881,12 +748,8 @@ object OfflineDownloadManager {
                             output.flush()
                         }
                     }
-                    if (written <= 0L) throw IllegalStateException("分片长度为 0")
-                    if (destFile.exists()) destFile.delete()
-                    if (!tmpFile.renameTo(destFile)) {
-                        FileUtils.copyFile(tmpFile, destFile)
-                        tmpFile.delete()
-                    }
+                    coroutineContext.ensureActive()
+                    tmpFile.publishDownload(destFile, if (expected >= 0) expected else written)
                     return written
                 }
             } catch (ce: CancellationException) {
@@ -918,7 +781,7 @@ object OfflineDownloadManager {
         val localName = cacheMap.getOrPut(fullUrl) {
             val fileName = "$prefix${cacheMap.size}$suffix"
             val target = File(saveDir, fileName)
-            if (!target.exists() || target.length() == 0L) {
+            if (!target.isFile || target.length() == 0L) {
                 downloadSingleSegmentWithRetry(fullUrl, headers, target)
             }
             fileName
@@ -976,10 +839,7 @@ object OfflineDownloadManager {
     private fun fetchText(url: String, headers: Map<String, String>): String {
         val req = buildRequest(url, headers).build()
         downloadHttpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("拉取 M3U8 失败 HTTP ${resp.code()}")
-            }
-            return resp.body()?.string().orEmpty()
+            return resp.readPlaylist()
         }
     }
 
@@ -999,7 +859,8 @@ object OfflineDownloadManager {
                 "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
             )
         }
-        return b
+        // 嗅探时抓到的范围/压缩头不能继承到完整索引、分片或新的断点请求。
+        return b.removeHeader("Range").removeHeader("If-Range").removeHeader("Accept-Encoding")
     }
 
     private fun guessDirectExtension(url: String): String {
@@ -1014,21 +875,40 @@ object OfflineDownloadManager {
         }
     }
 
-    private fun markCompleted(
+    private suspend fun reportProgress(
+        taskId: String,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        completedSegments: Int,
+        totalSegments: Int,
+        speed: Long
+    ) = withContext(queueDispatcher) {
+        val fraction = if (totalBytes > 0) downloadedBytes.toDouble() / totalBytes
+            else completedSegments.toDouble() / totalSegments
+        dao.updateProgress(
+            taskId, DownloadTaskEntity.STATUS_DOWNLOADING, downloadedBytes, totalBytes,
+            completedSegments, totalSegments, (fraction * 1000).toInt().coerceIn(0, 999), speed
+        )
+        refreshNotificationOrStop()
+    }
+
+    private suspend fun markCompleted(
         task: DownloadTaskEntity,
         streamType: Int,
         downloadedBytes: Long,
-        totalBytes: Long,
         totalSegments: Int,
-        localFile: File
-    ) {
-        val latest = dao.getById(task.taskId) ?: task
+        tempFile: File,
+        localFile: File,
+        expectedFileBytes: Long = downloadedBytes
+    ) = withContext(queueDispatcher) {
+        val latest = dao.getById(task.taskId) ?: return@withContext
+        tempFile.publishDownload(localFile, expectedFileBytes)
         dao.upsert(
             latest.copy(
                 streamType = streamType,
                 status = DownloadTaskEntity.STATUS_COMPLETED,
                 downloadedBytes = downloadedBytes,
-                totalBytes = totalBytes,
+                totalBytes = downloadedBytes,
                 completedSegments = totalSegments,
                 totalSegments = totalSegments,
                 progressPermille = 1000,
@@ -1050,16 +930,23 @@ object OfflineDownloadManager {
         }
     }
 
-    fun localFileExists(localPlayPath: String): Boolean {
-        if (localPlayPath.isBlank()) return false
+    /** 文件检查必须在 IO 线程执行，连播列表仅检查入口，点选的 HLS 再校验分片。 */
+    fun hasLocalEpisode(task: DownloadTaskEntity, verifySegments: Boolean = false): Boolean {
+        if (!task.isCompleted) return false
         return try {
+            val localPlayPath = task.localPlayPath
             val path = if (localPlayPath.startsWith("file://")) {
                 Uri.parse(localPlayPath).path.orEmpty()
             } else {
                 localPlayPath
             }
-            path.isNotEmpty() && File(path).exists()
-        } catch (_: Throwable) {
+            val file = File(path)
+            if (!file.isFile || file.length() <= 0) return false
+            when (task.streamType) {
+                DownloadTaskEntity.STREAM_HLS -> !verifySegments || file.hasPlaylistFiles(task.totalSegments)
+                else -> task.totalBytes <= 0 || file.length() == task.totalBytes
+            }
+        } catch (_: Exception) {
             false
         }
     }

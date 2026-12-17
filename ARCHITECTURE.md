@@ -1,5 +1,8 @@
 # TVBox (`com.quick.tvbox` / `com.quick.tvbox.mobile`) 全 Compose + 双端同源（TV 横屏 & 手机竖屏）+ 离线缓存架构文档
 
+> [!IMPORTANT]
+> **AI 模型与开发者维护约定**：全局行动指南、4 条不可破坏的兼容红线、文件全景地图及**代码—文档强同步契约**位于根目录 **[AGENTS.md](./AGENTS.md)**。每次修改代码（新增/删除文件、调整路由、升级数据库、变更构建配置或核心流程）后，**必须同步更新 `AGENTS.md` 与本文档**，确保文档与代码 100% 一致。
+
 本文档全面梳理了 **TVBox** 工程模块、双构建渠道（TV 电视横屏版 + Mobile 手机竖屏版）、单 Activity + Jetpack Compose 双模交互体系、纯 Media3 ExoPlayer 播放架构、**直链与 M3U8 全格式离线缓存下载引擎**、爬虫与 QuickJS 原生编译及二进制 ABI 桥接兼容机制、双局域网 HTTP 服务及 Android 17 (`targetSdk 37` + 16 KB 页对齐) 适配规范。
 
 ---
@@ -36,6 +39,11 @@ flowchart TD
     subgraph UI["Jetpack Compose 双端自适应 UI 层 (TV 横屏 D-Pad + Mobile 竖屏 5-Tab 触控)"]
         NAV["AppNavHost (零转场延迟路由宿主 + Mobile 底部导航栏 & 状态栏安全区)"]
         MA --> NAV
+        NAV --> SUB["SubscriptionViewModel：点播换源 / 历史 / 加载反馈"]
+        BUS --> NAV
+        SUB --> LOADER["SubscriptionLoader：网络、系统文档、clan 目录"]
+        LOADER --> CONFIG["ApiConfig：解析候选配置、加载主 JAR、激活"]
+        CONFIG --> S1
         NAV --> S1["HomeScreen (TV 5列 / Mobile 紧凑顶栏+3列) / SearchScreen / FastSearchScreen"]
         NAV --> S2["DetailScreen (Mobile 顶部16:9粘性小窗+选集流+批量缓存弹窗 / TV 左右分栏) / VodPlayScreen"]
         NAV --> S3["LivePlayScreen (自动横屏沉浸 + 三栏分组/频道/EPG + 数字键选台)"]
@@ -50,10 +58,16 @@ flowchart TD
         SVC["PlaybackService (Media3 MediaSessionService 后台音频与系统播控通知栏)"]
         RESOLVER["PlayUrlResolver (Spider 解析 + WebView/XWalk 嗅探 + 迅雷磁力 + P2P + M3U8 去广告)"]
         SPIDER["JarLoader (双类 ABI 桥接加密 DexNative JAR) / JsLoader (DexPackageRemapper) + QuickJS 引擎"]
-        DB["Room Database v4 (vod_download / vod_record / vod_collect / storage_drive) & Hawk"]
+        DB["Room v4 (vod_download / vodRecord / vodCollect / storageDrive / t_search / cache) & Hawk"]
+        SEARCH["SearchViewModel / SiteSearch：按导航条目和搜索请求隔离"]
+        BACKUP["LocalBackup：独立快照、校验、事务恢复"]
     end
 
-    UI --> EXO
+    S1 --> SEARCH
+    S2 --> SEARCH
+    S5 --> BACKUP --> DB
+    S2 --> SESSION["VodPlaybackSession：播放所有权、选集和解析生命周期"] --> EXO
+    S3 --> EXO
     UI --> DLM
     UI --> RESOLVER
     UI --> DB
@@ -71,13 +85,13 @@ flowchart TD
 ```text
 com.quick.tvbox
 ├── MainActivity.kt               # 唯一 Activity 宿主（动态横竖屏旋转、沉浸式系统栏控制、PiP、通知栏深链与广播分发）
-├── api/                          # 全局订阅拉取、多格式解密与站点/直播源管理 (ApiConfig, LiveConfig)
+├── api/                          # 订阅读取、多格式解密、候选配置激活与站点/直播源管理 (SubscriptionLoader, ApiConfig)
 ├── base/                         # Application 初始化入口 (App)
 ├── bean/                         # 核心业务数据模型 (VodInfo, Movie, MovieSort, SourceBean, ParseBean, LiveChannel* 等)
 ├── cache/                        # Room v4 实体与响应式 Flow DAO (DownloadTaskEntity, DownloadTaskDao, VodRecordDao, VodCollectDao 等)
 ├── catvod/                       # CatVod 爬虫运行时与加密 JAR 桥接器 (JarLoader, JsLoader, DexPackageRemapper, OkHttp)
-├── data/                         # Room v4 数据库管理、MIGRATION_3_4 与备份恢复 (AppDataBase, AppDataManager)
-├── download/                     # 离线缓存下载引擎与前台通知服务 (OfflineDownloadManager, DownloadForegroundService)
+├── data/                         # Room v4 数据库管理、迁移及快照恢复 (AppDataBase, AppDataManager, LocalBackup)
+├── download/                     # 离线调度、传输校验与前台服务 (OfflineDownloadManager, DownloadTransfer, DownloadForegroundService)
 ├── event/                        # 协程事件总线 (AppEventBus, RefreshEvent, ServerEvent)
 ├── player/
 │   ├── compose/                  # 纯 Compose 双模视频渲染器、外挂/内嵌字幕层、弹幕层与全屏播控器 (ComposeVideoPlayer, VodPlayerOsd)
@@ -90,13 +104,13 @@ com.quick.tvbox
 ├── subtitle/                     # 外挂字幕多格式解析与时间轴二分检索 (SubtitleLoader, SubtitleFinder, SRT/ASS/SSA/VTT)
 ├── ui/compose/
 │   ├── components/               # 双模 GPU 焦点缩放卡片、自适应防溢出弹窗 TvAdaptiveDialog、二维码等原子组件
-│   ├── dialogs/                  # 双模纯 Compose 本地文件/目录选择器 (ComposeFileChooserDialog)
+│   ├── dialogs/                  # 双模文件/目录选择器、订阅编辑及加载/历史弹窗 (ComposeFileChooserDialog, SourceDialogs)
 │   ├── image/                    # 集成 DoH 与 @Headers/@Referer 防盗链的 Coil 3 加载器 (TvBoxCoilLoader)
-│   ├── navigation/               # 路由表、会话载荷与双端自适应导航宿主 (AppRoutes, NavSessionStore, AppNavHost)
+│   ├── navigation/               # AppRoutes.kt 内含 NavSessionStore；AppNavHost 负责双端导航
 │   ├── screens/                  # 14 个全 Compose 页面 (含新增 DownloadScreen 离线缓存中心与 MobileMineScreen 手机个人中心)
 │   └── theme/                    # 7 套动态主题配色、LocalIsMobile 渠道感知与 TV/Mobile 双密度引擎 (TvBoxTheme)
 ├── util/                         # 工具集（AES 加解密、M3U8 去广告、嗅探规则、DoH、迅雷磁力 Thunder、Jianpian P2P、QuickJS JsSpider）
-└── viewmodel/                    # 站点源隔离线程池调度 (detailExecutor 快速超时重试)、在线字幕搜索及网盘 ViewModel
+└── viewmodel/                    # SubscriptionViewModel、SourceViewModel、SearchViewModel、SiteSearch、字幕及网盘 ViewModel
 ```
 
 ---
@@ -114,12 +128,31 @@ com.quick.tvbox
 ### 4.2 全格式离线缓存下载引擎（`OfflineDownloadManager`）
 1. **无头复用解析嗅探管线**：下载任务启动时后台调用 `PlayUrlResolver` 完成 Spider `playerContent`、VIP `ParseBean` 或无头 WebView 嗅探，获取真实流地址与防盗链请求头（`User-Agent`、`Referer`、`Cookie`）；若断点续传时遇到防盗链 Token 过期（HTTP `401`/`403`/`410`），引擎自动重新解析刷新直链并无缝续传。
 2. **双流协议原生离线化**：
-   - **渐进式直链流（MP4 / MKV / FLV / TS 等）**：支持 HTTP `Range: bytes=<downloaded>-`（`206 Partial Content` 与 `416` 校验）单文件断点续传。
-   - **HLS `M3U8` 分片流**：自动解析 Master Playlist 优选最高带宽子流 ➔ 执行 `AdBlocker` 剔除插播广告切片 ➔ 下载 `#EXT-X-KEY`（AES-128 加密密钥）与 `#EXT-X-MAP`（fMP4 初始化段）至本地目录 ➔ 4 协程并发下载全部分片（单分片 3 次退避重试，支持分片级暂停/断点续下）➔ 生成将所有分片与密钥重写为本地文件绝对路径的 `local_index.m3u8`（附 `#EXT-X-ENDLIST`）。
+   - **渐进式直链流**：`DownloadTransfer` 最多探测 1 KiB。续传只拼接范围起点、终点、总长和实际长度都正确的 206；200 覆盖重写，416 必须能证明非空断点已达总长。范围不匹配只尝试一次从头下载。同目录临时文件验长并成功改名后才标完成。
+   - **HLS**：下载模式绕开播放器的全局 M3U8/DASH 代理，不停止正在播放的 P2P。206 探测后重取完整清单（上限 4 MiB），选择最高带宽子流，按广告规则处理分片，本地化 KEY/MAP，生成引用同目录文件的 `local_index.m3u8`。队列调度串行，最多 2 个任务、每集 4 并发分片；取消后等待旧任务退出再复用断点。
 3. **前台通知服务与断网零缓冲连播**：
    - 活跃下载期间自动拉起 `DownloadForegroundService`（`dataSync` 类型），通知栏实时展示下载任务数、总进度与实时网速，点击通知直达「离线缓存」页。
-   - 在 `DownloadScreen` 点击已缓存剧集时，自动将该剧所有已缓存集数组装为离线 `VodInfo` 列表，`MediaCacheManager` 通过 `DefaultDataSource.Factory` 直接读取本地 `file:///.../local_index.m3u8` 或本地视频文件，**飞行模式零网络秒开并支持上下集自动离线连播**。
+   - `DownloadScreen` 按点选任务 ID 定位，本地文件或所选 HLS 的分片/密钥缺失时提示重新下载，不回退到首集。删剧须确认，只删弹窗快照内仍未变化的已完成任务，不清空下载队列。
 
 ### 4.3 QuickJS `2021-03-27` 字节码对齐与加密 `csp.jar` 二进制 ABI 桥接
 1. **QuickJS 原生引擎（`BC_VERSION = 1` + 16 KB 对齐）**：`:quickjs` 模块内置官方 QuickJS `2021-03-27` C 源码，100% 兼容存量预编译字节码库与在线 `//DRPY`、`//bb` 爬虫，开启 `-Wl,-z,max-page-size=16384` 编译输出 `libquickjs-android-wrapper.so`。
 2. **原生加密 `csp.jar`（`DexNative` JNI）兼容**：保留仅含 2 个类的宿主二进制 ABI 桥接层 `com.github.catvod.crawler.Spider` 与 `SpiderDebug`，`JarLoader` 直接以原始字节码加载 `csp.jar` 并通过 `ExternalSpiderBridge` 桥接，确保含 C++ `FindClass("com/github/catvod/spider/DexNative")` + `InMemoryDexClassLoader` 壳保护的第三方爬虫 100% 稳定运行。
+
+### 4.4 订阅切换与本地文件
+1. 首页、设置、手机「我的」共享导航宿主的 `SubscriptionViewModel`。手输、历史、推送和本地文件直接发起请求；后一次取消前一次。`SubscriptionLoader` 在 IO 线程读取、解密并创建独立的 `ApiConfig` 候选，按需校验、加载主 JAR。手动加载失败或取消不提交候选，保留已生效地址和历史。启动时网络不可用可回退到该地址的配置缓存；混合订阅启动时主 JAR 失败会提示降级。
+2. 激活后设置页直接显示站点及解析接口。首页按配置实例和站点 key 请求分类；`SourceViewModel` 为每次请求单独返回 LiveData，分类与推荐可先后到达。首页切换请求时移除旧观察者，分类和推荐各有 18 秒超时提示。
+3. 「本地文件」使用系统 `OpenDocument` 持久化单文件授权；带同目录脚本、JAR 时使用「本地目录」或直接输入 `clan://localhost/TVBox/config.json`。本机未授权时由用户点「授权并加载」，返回后继续原请求。扫码推送本身不会触发系统授权。失败不替换生效配置。
+   - `ClanAddress` 每次按原始订阅和实际代理端口建立解析上下文。入口 `clan://localhost/路径`、旧版 `./路径`、`file://路径` 映射到主存储，配置和直播列表在 IO 线程校验规范路径后直接读；关联资源走 `ControlManager` 当前端口的 `/file/`，不硬编码 9978。`clan://主机:端口/路径` 使用对端 HTTP 文件服务，不要求客户端拥有本机文件权限。
+   - 解密后处理 JSON 字符串值与嵌套 `ext`。`clan://目录/文件` 以对应文件服务根目录为基准；`./` 和 `../` 相对当前配置目录；显式 IP 或带端口的主机单独解析。旧式直播 `proxy://...&ext=...` 在 URL/Base64 解码后复用原订阅的根，TXT / M3U 频道地址在验证前展开。网页文件管理器按路径段编码，避免 `+` 被解成空格。历史保留输入地址，不持久化点播源的临时代理端口。
+4. `TxtSubscribe` 区分 IPTV 列表与 HLS 媒体/多码率索引，跳过注释和空行，按分组和频道名聚合去重。设置页只保存有有效频道的地址；留空恢复内置直播。独立直播订阅可直接开机进入，不等待点播；失败可直达配置弹窗。TV 搜索与设置位置分别生效，手机推荐支持网格或横排。
+5. 分类翻页和筛选按请求保留参数快照，成功才推进页码。失败或 18 秒超时保留已加载内容，手动重试原页；JSON 缺 `list` 视为失败，`list: []` 表示空页。推荐来源 `HOME_REC`（0 豆瓣、1 站点、2 最近观看）与历史条数 `HOME_NUM` 分开。广告规则在配置激活时一次替换，不修改下载中的遍历对象。
+
+### 4.5 搜索、详情与播放会话
+1. 普通和快速搜索按导航条目缓存最近一次结果，配置实例、关键词、重试序号、搜源选择都必须匹配；返回只补搜未完成站点。`SearchHelper` 按订阅地址区分未配置与显式全不选。两页和详情换源共用 `searchSites`，最多并发 5 站，单站 12 秒、含排队 30 秒；取消仅作用于自己的 Call/Future，不用全局事件投递搜索结果。不响应中断的外部爬虫仍可能占用工作线程。
+2. `getDetail` 每次返回独立 LiveData 并将其用作网络请求标记，HTTP 解析和推送重定向在工作线程执行。3 秒提供重试/换源，14 秒超时；取消或超时移除观察者并取消对应任务。异步读完 Room 后再次核对请求代次，保留站点返回的重定向和原影片 ID。
+3. 小窗与独立播放共用 `VodPlayScreen.kt` 内的 `VodPlaybackSession`，共享引擎仅响应当前页面的回调。`PlayUrlResolver` 按请求清理嗅探和异步响应。仅为已装入、READY 并完成首次定位的媒体写进度，每 3 秒及暂停、切换、离页时采样，Room 串行 IO。在线键兼容旧版本，离线列表按编码后的路径区分。跳片尾与正常结束共用一次完成逻辑，清进度后再连播。
+
+### 4.6 本地备份及验证
+`LocalBackup` 用独立 Room 快照保存历史、收藏、网盘和搜索记录，以及 Hawk 配置、可选壁纸。新存档含 SHA-256 清单，兼容旧版 v1–4 数据库。只恢复可信存档；摘要不提供来源认证，换机或重装后密钥不同可能无法解密。先校验私有副本，再在原 Room 实例内事务导入，配置或壁纸失败时尝试回滚；不覆盖本机 `cache`、`vod_download` 或媒体文件。恢复前须暂停下载。成功后重建任务栈并重新加载配置，不强杀应用进程。文件和 SQLite 不构成跨介质原子事务。
+
+纯 JVM 回归：`bash ./gradlew testTvArm64DebugUnitTest testMobileArm64DebugUnitTest`。覆盖 clan 本地与局域网地址、路径编码、嵌套资源、频道列表、续传及 HLS 文件、搜索并发取消和搜源选择。播放、系统文档授权、备份恢复与页面焦点需另做设备验证。

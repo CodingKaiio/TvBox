@@ -8,11 +8,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,7 +56,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -148,12 +150,11 @@ fun TvFocusableSurface(
             .then(if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, shape) else Modifier)
             .combinedClickable(
                 interactionSource = interactionSource,
-                indication = null,
+                indication = if (LocalIsMobile.current) LocalIndication.current else null,
                 enabled = enabled,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .focusable(enabled = enabled, interactionSource = interactionSource)
             .padding(contentPadding)
     ) {
         content(isFocused)
@@ -183,6 +184,7 @@ fun TvActionButton(
         else -> RoundedCornerShape(20.dp)
     }
     val hPad = when {
+        compact && LocalIsMobile.current -> 10.dp
         isPrimaryHero -> 22.dp
         compact -> 14.dp
         else -> 18.dp
@@ -211,13 +213,14 @@ fun TvActionButton(
             else -> Color.White
         }
         Row(
+            modifier = Modifier.align(Alignment.Center),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
             if (icon != null) {
                 Icon(
                     imageVector = icon,
-                    contentDescription = text,
+                    contentDescription = null,
                     tint = contentColor,
                     modifier = Modifier.size(if (isPrimaryHero) 19.dp else if (compact) 15.dp else 17.dp)
                 )
@@ -282,10 +285,9 @@ fun TvChannelTab(
             )
             .combinedClickable(
                 interactionSource = interactionSource,
-                indication = null,
+                indication = if (isMobile) LocalIndication.current else null,
                 onClick = onClick
             )
-            .focusable(interactionSource = interactionSource)
             .padding(
                 horizontal = if (isMobile) 12.dp else 16.dp,
                 vertical = if (isMobile) 5.dp else 6.dp
@@ -396,7 +398,7 @@ fun TvFilterChip(
         defaultBg = Color(0x1FFFFFFF),
         selectedBg = palette.primary30,
         focusedBg = palette.primary,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = if (LocalIsMobile.current) 10.dp else 14.dp, vertical = 6.dp),
         modifier = modifier
     ) { isFocused ->
         val fg = when {
@@ -409,7 +411,9 @@ fun TvFilterChip(
             color = fg,
             fontSize = 13.sp,
             fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Normal,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.Center)
         )
     }
 }
@@ -466,11 +470,10 @@ fun MediaPosterCard(
             }
             .combinedClickable(
                 interactionSource = interactionSource,
-                indication = null,
+                indication = if (isMobile) LocalIndication.current else null,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .focusable(interactionSource = interactionSource)
     ) {
         val posterShape = RoundedCornerShape(if (isMobile) 9.dp else 11.dp)
         Box(
@@ -512,7 +515,7 @@ fun MediaPosterCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(6.dp)
+                        .padding(start = 6.dp, top = 6.dp, end = if (isRatingScore) 48.dp else 6.dp)
                         .widthIn(max = 98.dp)
                         .background(palette.primary.copy(alpha = 0.88f), RoundedCornerShape(5.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -616,52 +619,61 @@ fun TvAdaptiveDialog(
     title: String,
     onDismiss: () -> Unit,
     width: Dp = 540.dp,
+    dismissLabel: String = "关闭",
     content: @Composable () -> Unit
 ) {
-    val config = LocalConfiguration.current
-    val maxDialogWidth = (config.screenWidthDp - 24).coerceAtLeast(280).dp
-    val maxDialogHeight = (config.screenHeightDp - 48).coerceAtLeast(260).dp
-    val effectiveWidth = if (width > maxDialogWidth) maxDialogWidth else width
-
+    val density = LocalDensity.current
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
-            modifier = Modifier
-                .width(effectiveWidth)
-                .heightIn(max = maxDialogHeight)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xF7161924))
-                .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(18.dp))
-                .padding(if (effectiveWidth < 420.dp) 15.dp else 22.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = title,
-                    color = Color.White,
-                    fontSize = if (effectiveWidth < 420.dp) 16.sp else 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 8.dp)
-                )
-                TvActionButton(
-                    text = "关闭",
-                    icon = Icons.Default.Close,
-                    compact = true,
-                    onClick = onDismiss
-                )
+        // 使用弹窗实际可用空间（含 TV 自定义密度、分屏、软键盘），而不是系统屏幕 dp。
+        CompositionLocalProvider(LocalDensity provides density) {
+            BoxWithConstraints(modifier = Modifier.padding(12.dp)) {
+                val effectiveWidth = minOf(width, maxWidth)
+                DialogPanel(title, onDismiss, effectiveWidth, dismissLabel, content)
             }
-            Spacer(modifier = Modifier.height(14.dp))
-            content()
         }
+    }
+}
+
+@Composable
+private fun DialogPanel(
+    title: String, onDismiss: () -> Unit, effectiveWidth: Dp, dismissLabel: String, content: @Composable () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(effectiveWidth)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xF7161924))
+            .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(18.dp))
+            .padding(if (effectiveWidth < 420.dp) 15.dp else 22.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = if (effectiveWidth < 420.dp) 16.sp else 18.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            )
+            TvActionButton(
+                text = dismissLabel,
+                icon = Icons.Default.Close,
+                compact = true,
+                onClick = onDismiss
+            )
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        content()
     }
 }
 

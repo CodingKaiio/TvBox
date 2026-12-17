@@ -1,6 +1,5 @@
 package com.quick.tvbox.util;
 
-import com.quick.tvbox.R;
 import com.quick.tvbox.api.ApiConfig;
 import com.quick.tvbox.bean.SourceBean;
 import com.orhanobut.hawk.Hawk;
@@ -13,65 +12,48 @@ import java.util.List;
 public class SearchHelper {
 
     public static HashMap<String, String> getSourcesForSearch() {
-        String api = Hawk.get(HawkConfig.API_URL, com.quick.tvbox.base.App.getRes().getString(R.string.app_source));
-        if (api.isEmpty()) {
-            return null;
-        }
-        HashMap < String, String > mCheckSources = new HashMap < > ();
-        try {        	
-            HashMap<String, HashMap<String, String>> mCheckSourcesForApi = Hawk.get(HawkConfig.SOURCES_FOR_SEARCH, new HashMap<>());
-            mCheckSources = mCheckSourcesForApi.get(api);
-        } catch (Exception ignored) {
-            
-        }
-        if (mCheckSources == null || mCheckSources.size() <= 0) {
-            if (mCheckSources == null) {
-                mCheckSources = new HashMap < > ();
-            }
-            for (SourceBean bean: ApiConfig.get()
-                .getSourceBeanList()) {
-                if (!bean.isSearchable()) {
-                    continue;
-                }
-                mCheckSources.put(bean.getKey(), "1");
-            }
-        }
-        return mCheckSources;
+        return getSourcesForSearch(ApiConfig.get());
     }
 
-    public static void putCheckedSources(HashMap<String, String> mCheckSources) {
-        String api = Hawk.get(HawkConfig.API_URL, com.quick.tvbox.base.App.getRes().getString(R.string.app_source));
-        if (api.isEmpty()) {
-            return;
+    public static HashMap<String, String> getSourcesForSearch(ApiConfig config) {
+        HashMap<String, String> saved = null;
+        try {
+            HashMap<String, HashMap<String, String>> selections = Hawk.get(HawkConfig.SOURCES_FOR_SEARCH, new HashMap<>());
+            saved = selections.get(config.getLoadedApiUrl());
+        } catch (Exception ignored) {
         }
-        HashMap < String, HashMap < String, String >> mCheckSourcesForApi = Hawk.get(HawkConfig.SOURCES_FOR_SEARCH, new HashMap < > ());
-        if (mCheckSourcesForApi == null || mCheckSourcesForApi.isEmpty()) {
-            mCheckSourcesForApi = new HashMap < > ();
+        return resolveSelection(saved, config.getSourceBeanList());
+    }
+
+    // 从未设置才默认全选；已保存的空表就是显式「全不选」。
+    static HashMap<String, String> resolveSelection(HashMap<String, String> saved, List<SourceBean> sites) {
+        HashMap<String, String> checked = new HashMap<>();
+        for (SourceBean site : sites) {
+            if (site.isSearchable() && (saved == null || saved.containsKey(site.getKey()))) {
+                checked.put(site.getKey(), "1");
+            }
         }
-        mCheckSourcesForApi.put(api, mCheckSources);
-        Hawk.put(HawkConfig.SOURCES_FOR_SEARCH, mCheckSourcesForApi);
+        return checked;
+    }
+
+    public static void putCheckedSources(HashMap<String, String> checked) {
+        putCheckedSources(ApiConfig.get(), checked);
+    }
+
+    public static void putCheckedSources(ApiConfig config, HashMap<String, String> checked) {
+        String api = config.getLoadedApiUrl();
+        if (api.isEmpty()) return;
+        HashMap<String, HashMap<String, String>> selections = Hawk.get(HawkConfig.SOURCES_FOR_SEARCH, new HashMap<>());
+        selections.put(api, checked);
+        Hawk.put(HawkConfig.SOURCES_FOR_SEARCH, selections);
     }
 
     public static void putCheckedSource(String siteKey, boolean checked) {
-        String api = Hawk.get(HawkConfig.API_URL, com.quick.tvbox.base.App.getRes().getString(R.string.app_source));
-        if (api.isEmpty()) {
-            return;
-        }
-        HashMap < String, HashMap < String, String >> mCheckSourcesForApi = Hawk.get(HawkConfig.SOURCES_FOR_SEARCH, new HashMap < > ());
-        if (mCheckSourcesForApi == null || mCheckSourcesForApi.isEmpty()) {
-            mCheckSourcesForApi = new HashMap < > ();
-        }
-        if (mCheckSourcesForApi.get(api) == null) {
-            mCheckSourcesForApi.put(api, new HashMap < > ());
-        }
-        if (checked) {
-            mCheckSourcesForApi.get(api).put(siteKey, "1");
-        } else {
-            if (mCheckSourcesForApi.get(api).containsKey(siteKey)) {
-                mCheckSourcesForApi.get(api).remove(siteKey);
-            }
-        }
-        Hawk.put(HawkConfig.SOURCES_FOR_SEARCH, mCheckSourcesForApi);
+        ApiConfig config = ApiConfig.get();
+        HashMap<String, String> selected = getSourcesForSearch(config);
+        if (checked) selected.put(siteKey, "1");
+        else selected.remove(siteKey);
+        putCheckedSources(config, selected);
     }
 
     public static List<String> splitWords(String text) {

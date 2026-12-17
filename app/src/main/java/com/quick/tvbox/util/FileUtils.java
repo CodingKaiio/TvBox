@@ -5,6 +5,7 @@ import android.text.TextUtils;
 import android.util.Base64;
 
 import com.quick.tvbox.catvod.utils.Path;
+import com.quick.tvbox.api.ClanAddress;
 import com.quick.tvbox.base.App;
 import com.quick.tvbox.server.ControlManager;
 import com.quick.tvbox.util.StringUtils;
@@ -156,13 +157,8 @@ public class FileUtils {
                 return get(ControlManager.get()
                     .getAddress(true) + "file/" + name.replace("file:///", "")
                     .replace("file://", ""));
-            } else if (name.startsWith("clan://localhost/")) {
-                return get(ControlManager.get()
-                    .getAddress(true) + "file/" + name.replace("clan://localhost/", ""));
-            } else if (name.startsWith("clan://")) {
-                String substring = name.substring(7);
-                int indexOf = substring.indexOf(47);
-                return get("http://" + substring.substring(0, indexOf) + "/file/" + substring.substring(indexOf + 1));
+            } else if (ClanAddress.isClan(name)) {
+                return get(DefaultConfig.checkReplaceProxy(name));
             }
         } catch (Exception e) {
             e.printStackTrace();
