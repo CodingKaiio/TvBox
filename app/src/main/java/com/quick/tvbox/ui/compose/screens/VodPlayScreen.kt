@@ -74,8 +74,11 @@ internal class EpisodeRequest(
         }
         if (!isCurrent()) return
         if (localUrl == null) resolveOnline()
-        else playLocal(ResolvedPlayMedia(url = localUrl, progressKey = progressKey, subtitleCacheKey = subtitleKey))
+        else playLocal(localMedia(localUrl))
     }
+
+    fun localMedia(path: String = url) =
+        ResolvedPlayMedia(url = path, progressKey = progressKey, subtitleCacheKey = subtitleKey)
 
     fun resolveOnline(resolver: PlayUrlResolver) {
         resolver.resolveVodEpisode(sourceKey, flag, url, progressKey, subtitleKey)
@@ -173,6 +176,26 @@ internal class VodPlaybackSession(
         }
     }
 
+    /** 校验期间保留正在播放的文件，用户点选优先于恰好到达的片尾连播。 */
+    fun selectOffline(
+        playlist: OfflinePlaylist, position: Int, step: Int, automatic: Boolean, onUnavailable: () -> Unit
+    ) {
+        if (!engine.ownsPlayback(this) || (automatic && episodeLookup?.isActive == true)) return
+        cancelEpisode()
+        val generation = engine.uiState.value.mediaGeneration
+        episodeLookup = scope.launch {
+            val target = playlist.playablePosition(position, step)
+            if (!engine.ownsPlayback(this@VodPlaybackSession) || engine.uiState.value.mediaGeneration != generation) return@launch
+            episodeLookup = null
+            if (target == null) {
+                if (!automatic) onUnavailable()
+                return@launch
+            }
+            playlist.select(target)
+            playEpisode("", playlist, playlist.playFlag, target, resetProgress = false)
+        }
+    }
+
     fun playEpisode(sourceKey: String, info: VodInfo, flag: String, index: Int, resetProgress: Boolean) {
         if (!engine.ownsPlayback(this)) return
         val ep = info.seriesMap?.get(flag)?.getOrNull(index) ?: return
@@ -190,6 +213,11 @@ internal class VodPlaybackSession(
         subtitleCacheKey = request.subtitleKey
         val name = ep.name ?: "第${index + 1}集"
         engine.setResolvingStatus("正在解析 $name...", "${info.name} : $name")
+        if (info is OfflinePlaylist) {
+            // 下载页入口及每次切集都已在 IO 校验，不送往在线解析或第三方播放器。
+            playInternal(request.localMedia())
+            return
+        }
         episodeLookup = scope.launch {
             request.resolve(
                 isCurrent = { engine.ownsPlayback(this@VodPlaybackSession) && engine.uiState.value.mediaGeneration == generation },
@@ -275,7 +303,8 @@ fun VodPlayScreen(
         val info = sessionVod ?: return
         val flag = info.playFlag ?: info.seriesFlags?.firstOrNull()?.name.orEmpty()
         val list = info.seriesMap?.get(flag).orEmpty()
-        val globalIdx = info.getplayIndex().coerceIn(0, (list.size - 1).coerceAtLeast(0))
+        val globalIdx = if (info is OfflinePlaylist) info.getplayIndex()
+            else info.getplayIndex().coerceIn(0, (list.size - 1).coerceAtLeast(0))
         val ep = list.getOrNull(globalIdx) ?: return
 
         info.playFlag = flag
@@ -289,8 +318,15 @@ fun VodPlayScreen(
         playback.playEpisode(sessionSourceKey, info, flag, globalIdx, resetProgress)
     }
 
-    fun stepEpisode(delta: Int) {
+    fun stepEpisode(step: Int, automatic: Boolean = false) {
         val info = sessionVod ?: return
+        if (info is OfflinePlaylist) {
+            playback.selectOffline(info, info.getplayIndex(), step, automatic) {
+                Toast.makeText(context, if (step > 0) "没有可播放的下一集" else "没有可播放的上一集", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val delta = if (info.reverseSort) -step else step
         val flag = info.playFlag.orEmpty()
         val list = info.seriesMap?.get(flag).orEmpty()
         val next = info.getplayIndex() + delta
@@ -313,9 +349,7 @@ fun VodPlayScreen(
 
     DisposableEffect(playback) {
         playback.bind(outroSeconds = { skipOutroSec }) {
-            if (sessionVod != null) {
-                stepEpisode(if (sessionVod.reverseSort) -1 else 1)
-            }
+            stepEpisode(1, automatic = true)
         }
         onDispose { playback.release() }
     }
@@ -331,6 +365,7 @@ fun VodPlayScreen(
     FullscreenVodPlayerContainer(
         engine = engine,
         vodInfo = sessionVod,
+        offlinePlaylist = sessionVod is OfflinePlaylist,
         downloads = rememberEpisodeDownloads(sessionSourceKey, sessionVod?.id),
         showParseSelector = playback.showParseSelector,
         currentParse = playback.currentParse,
@@ -339,7 +374,11 @@ fun VodPlayScreen(
         skipIntroSec = skipIntroSec,
         skipOutroSec = skipOutroSec,
         onSelectEpisode = { flag, globalIdx ->
-            sessionVod?.let { info ->
+            if (sessionVod is OfflinePlaylist) {
+                playback.selectOffline(sessionVod, globalIdx, step = 0, automatic = false) {
+                    Toast.makeText(context, "本集缓存不完整，请重新下载", Toast.LENGTH_SHORT).show()
+                }
+            } else sessionVod?.let { info ->
                 info.playFlag = flag
                 info.playGroupCount = 20
                 info.playGroup = globalIdx / 20
@@ -355,8 +394,8 @@ fun VodPlayScreen(
                 }
             }
         },
-        onPlayNext = { stepEpisode(if (sessionVod?.reverseSort == true) -1 else 1) },
-        onPlayPrev = { stepEpisode(if (sessionVod?.reverseSort == true) 1 else -1) },
+        onPlayNext = { stepEpisode(1) },
+        onPlayPrev = { stepEpisode(-1) },
         onReplay = {
             if (!directUrl.isNullOrEmpty()) {
                 playback.playDirect(directUrl, directTitle, directHeaders, playback.externalSubtitleUrl, resetProgress = true)

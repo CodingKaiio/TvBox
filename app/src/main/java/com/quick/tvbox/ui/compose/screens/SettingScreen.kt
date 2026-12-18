@@ -525,6 +525,11 @@ fun SettingScreen(
                         )
                     }
                     item {
+                        DownloadThreadSettings { label, onClick ->
+                            SettingRowItem("每个视频的下载线程数", label, onClick)
+                        }
+                    }
+                    item {
                         SettingRowItem(
                             title = "嗅探调试悬浮窗 (Debug 模式)",
                             value = if (debugOpen) "开启" else "关闭",

@@ -1,13 +1,44 @@
 package com.quick.tvbox.download
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
 import okhttp3.Response
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val PROBE_BYTES = 1024L
 private const val MAX_PLAYLIST_BYTES = 4L * 1024 * 1024
 private val contentRange = Regex("""bytes\s+(\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
 private val unsatisfiedRange = Regex("""bytes\s+\*/(\d+)""", RegexOption.IGNORE_CASE)
 private val playlistUri = Regex("""URI="([^"]+)"""")
+
+internal val DOWNLOAD_THREAD_RANGE = 1..8
+internal const val DEFAULT_DOWNLOAD_THREADS = 4
+
+/** 按视频限制工作协程数，避免长清单为每个分片都创建一个等待中的协程。 */
+internal suspend fun <T> List<T>.downloadConcurrently(threads: Int, transfer: suspend (T) -> Unit) = coroutineScope {
+    val next = AtomicInteger()
+    repeat(minOf(size, threads.coerceIn(DOWNLOAD_THREAD_RANGE))) {
+        launch(Dispatchers.IO) {
+            while (true) {
+                ensureActive()
+                val i = next.getAndIncrement()
+                if (i >= size) break
+                transfer(this@downloadConcurrently[i])
+            }
+        }
+    }
+}
+
+/** 只在 IO worker 使用。暂停、删除或兄弟分片失败时立即中断阻塞中的连接/读取。 */
+internal suspend fun <T> Call.readOnWorker(read: (Response) -> T): T = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation { cancel() }
+    cont.resumeWith(runCatching { execute().use(read) })
+}
 
 /** 即使服务器忽略 Range 并返回整部视频，也只预读前缀。206 只能辅助识别，不能复用为完整索引。 */
 internal fun Response.isPlaylistProbe(): Boolean {
@@ -28,6 +59,20 @@ internal fun Response.readPlaylist(): String {
     }
 }
 
+internal data class ByteRange(val start: Long, val end: Long, val total: Long)
+
+internal fun Response.checkedRange(): ByteRange? {
+    if (code() != 206) return null
+    val match = contentRange.matchEntire(header("Content-Range")?.trim().orEmpty()) ?: return null
+    val start = match.groupValues[1].toLongOrNull() ?: return null
+    val end = match.groupValues[2].toLongOrNull() ?: return null
+    val total = match.groupValues[3].toLongOrNull() ?: return null
+    if (end < start || end >= total) return null
+    val length = body()?.contentLength() ?: -1L
+    if (length != -1L && length != end - start + 1) return null
+    return ByteRange(start, end, total)
+}
+
 /** 返回这次请求结束后应有的文件总长；-1 仅表示完整 200 的长度未知，null 表示不能安全转正。 */
 internal fun Response.validatedTransferSize(offset: Long = 0, knownTotal: Long = -1): Long? {
     val range = header("Content-Range")?.trim().orEmpty()
@@ -36,13 +81,9 @@ internal fun Response.validatedTransferSize(offset: Long = 0, knownTotal: Long =
         // 服务端忽略 Range，调用方必须清空旧内容，从头写入。
         200 -> length.takeIf { range.isEmpty() && it != 0L }
         206 -> {
-            val match = contentRange.matchEntire(range) ?: return null
-            val start = match.groupValues[1].toLongOrNull() ?: return null
-            val end = match.groupValues[2].toLongOrNull() ?: return null
-            val total = match.groupValues[3].toLongOrNull() ?: return null
+            val (start, end, total) = checkedRange() ?: return null
             total.takeIf {
-                start == offset && start < total && end == total - 1 &&
-                    (length == -1L || length == total - start) &&
+                start == offset && end == total - 1 &&
                     (offset == 0L || knownTotal <= 0 || total == knownTotal)
             }
         }

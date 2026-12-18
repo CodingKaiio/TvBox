@@ -100,7 +100,8 @@ fun FullscreenVodPlayerContainer(
     onSwitchParse: (ParseBean) -> Unit,
     onExternalSubtitleSelected: (String) -> Unit,
     onUpdateSkipConfig: (introSec: Int, outroSec: Int) -> Unit,
-    onExitFullscreen: () -> Unit
+    onExitFullscreen: () -> Unit,
+    offlinePlaylist: Boolean = false
 ) {
     val context = LocalContext.current
     val uiState by engine.uiState.collectAsState()
@@ -122,6 +123,8 @@ fun FullscreenVodPlayerContainer(
             onEpisodes = if (hasEpisodes) ({ activeDialog = VodSubDialog.EPISODES }) else null,
             episodesOpen = activeDialog == VodSubDialog.EPISODES,
             onMenu = { activeDialog = VodSubDialog.MORE },
+            onOfflineNext = if (offlinePlaylist) onPlayNext else null,
+            onOfflinePrevious = if (offlinePlaylist) onPlayPrev else null,
             header = {
                 if (uiState.hasDanmu) {
                     val open = HawkUtils.getDanmuOpen()
@@ -140,7 +143,10 @@ fun FullscreenVodPlayerContainer(
                 }
             },
             actions = {
-                if (hasEpisodes) {
+                if (offlinePlaylist) {
+                    OsdAction("上一集", onClick = onPlayPrev)
+                    OsdAction("下一集", onClick = onPlayNext)
+                } else if (hasEpisodes) {
                     OsdAction("上一集", Icons.Default.SkipPrevious, onClick = onPlayPrev)
                     OsdAction("下一集", Icons.Default.SkipNext, onClick = onPlayNext)
                 }

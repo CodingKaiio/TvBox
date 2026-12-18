@@ -7,6 +7,7 @@ import android.os.Looper
 import android.os.StatFs
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.orhanobut.hawk.Hawk
 import com.quick.tvbox.api.ApiConfig
 import com.quick.tvbox.base.App
 import com.quick.tvbox.bean.VodInfo
@@ -18,47 +19,44 @@ import com.quick.tvbox.player.engine.PlayUrlResolver
 import com.quick.tvbox.player.engine.ResolvedPlayMedia
 import com.quick.tvbox.util.AdBlocker
 import com.quick.tvbox.util.FileUtils
+import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.MD5
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
+
+internal fun downloadThreadCount(): Int =
+    Hawk.get(HawkConfig.DOWNLOAD_THREADS, DEFAULT_DOWNLOAD_THREADS).coerceIn(DOWNLOAD_THREAD_RANGE)
 
 /**
  * 全协议离线视频缓存下载管理器：
  * 1. 自动复用 PlayUrlResolver 完整解析管线（Spider playerContent / VIP 解析 / 无头嗅探），获取真实流地址与专属请求头；
- * 2. 直链视频（MP4/MKV/FLV/MOV/TS）支持 HTTP Range 断点续传；
- * 3. HLS 流（M3U8）支持 Master 多码率优选、广告分片剔除、#EXT-X-KEY AES-128 密钥与 #EXT-X-MAP 初始化分片本地化、4 路分片并发下载与分片级断点续传，重写生成纯本地 local_index.m3u8，断网 100% 直接播放；
+ * 2. 直链视频按 HTTP Range 能力并发或单路下载，均支持从连续文件前缀续传；
+ * 3. HLS 选流、去广告、本地化 KEY/MAP 和媒体分片，按每视频线程设置并发续传；
  * 4. 联动 Room Flow 实时更新 UI 与 DownloadForegroundService 通知栏进度。
  */
 object OfflineDownloadManager {
 
     private const val MAX_CONCURRENT_TASKS = 2
-    private const val HLS_SEGMENT_CONCURRENCY = 4
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
@@ -284,6 +282,7 @@ object OfflineDownloadManager {
     private suspend fun executeTask(taskId: String) {
         try {
             var task = dao.getById(taskId) ?: return
+            val threads = downloadThreadCount()
             val saveDir = taskDirectory(task)
             check(saveDir.isDirectory || saveDir.mkdirs()) { "创建缓存目录失败" }
 
@@ -344,9 +343,9 @@ object OfflineDownloadManager {
 
             withContext(Dispatchers.IO) {
                 if (probe.isHls) {
-                    downloadHlsStream(task, probe.finalUrl.ifEmpty { mediaUrl }, probe.playlistPreview, headers, saveDir)
+                    downloadHlsStream(task, probe.finalUrl.ifEmpty { mediaUrl }, probe.playlistPreview, headers, saveDir, threads)
                 } else {
-                    downloadDirectStream(task, mediaUrl, headers, saveDir)
+                    downloadDirectStream(task, mediaUrl, headers, saveDir, probe.rangeSource, threads)
                 }
             }
         } catch (ce: CancellationException) {
@@ -412,6 +411,7 @@ object OfflineDownloadManager {
         val httpCode: Int = 0,
         val finalUrl: String = "",
         val playlistPreview: String? = null,
+        val rangeSource: RangeSource? = null,
         val errorMsg: String = ""
     )
 
@@ -421,9 +421,15 @@ object OfflineDownloadManager {
         return try {
             val reqBuilder = buildRequest(url, headers)
             if (!looksLikeM3u8) {
-                reqBuilder.header("Range", "bytes=0-1023")
+                reqBuilder.header("Range", "bytes=0-1023").header("Accept-Encoding", "identity")
             }
-            downloadHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            var response = downloadHttpClient.newCall(reqBuilder.build()).execute()
+            // 部分源不支持带结束位置的 Range，请求完整流重新探测，仍只预读前缀。
+            if (!looksLikeM3u8 && response.code() in listOf(400, 416, 501)) {
+                response.close()
+                response = downloadHttpClient.newCall(buildRequest(url, headers).build()).execute()
+            }
+            response.use { resp ->
                 val code = resp.code()
                 if (code != 200 && code != 206) {
                     return StreamProbeResult(ok = false, httpCode = code, errorMsg = "HTTP $code")
@@ -436,6 +442,7 @@ object OfflineDownloadManager {
                     isHls = isHls,
                     httpCode = code,
                     finalUrl = finalUrl,
+                    rangeSource = if (isHls) null else resp.rangeSource(),
                     // 206 即使声明了 mpegurl 也必须在关闭探测请求后无 Range 重取。
                     playlistPreview = if (isHls && code == 200) resp.readPlaylist() else null
                 )
@@ -452,67 +459,19 @@ object OfflineDownloadManager {
         task: DownloadTaskEntity,
         mediaUrl: String,
         headers: Map<String, String>,
-        saveDir: File
+        saveDir: File,
+        source: RangeSource?,
+        threads: Int
     ) {
         val ext = guessDirectExtension(mediaUrl)
         val finalFile = File(saveDir, "video$ext")
         val partFile = File(saveDir, "video$ext.part")
 
-        fun request(offset: Long): Response {
-            val builder = buildRequest(mediaUrl, headers).header("Accept-Encoding", "identity")
-            if (offset > 0) builder.header("Range", "bytes=$offset-")
-            return downloadHttpClient.newCall(builder.build()).execute()
-        }
-
-        var offset = if (partFile.isFile) partFile.length() else 0L
-        var response = request(offset)
-        if (offset > 0 && (response.code() == 206 || response.code() == 416) &&
-            response.validatedTransferSize(offset, task.totalBytes) == null
-        ) {
-            // 断点与服务端范围不一致：只重试一次整文件请求，在确认响应可用前保留旧断点。
-            response.close()
-            coroutineContext.ensureActive()
-            offset = 0L
-            response = request(offset)
-        }
-        val downloaded = response.use { resp ->
-            val total = resp.validatedTransferSize(offset, task.totalBytes)
-                ?: error("直链下载响应或范围无效 (HTTP ${resp.code()})")
-            coroutineContext.ensureActive()
-            if (resp.code() == 416) return@use total
-            check(resp.header("Content-Encoding", "identity").equals("identity", ignoreCase = true)) {
-                "直链响应编码不支持断点续传"
-            }
-            val appendMode = resp.code() == 206 && offset > 0
-            if (appendMode) check(partFile.length() == offset) { "本地断点已变化，请重试" }
-            var written = if (appendMode) offset else 0L
-            val body = resp.body() ?: error("响应体为空")
-            var lastReportMs = System.currentTimeMillis()
-            var windowBytes = 0L
-            body.byteStream().use { input ->
-                FileOutputStream(partFile, appendMode).use { output ->
-                    val buffer = ByteArray(32 * 1024)
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        check(total < 0 || read <= total - written) { "直链数据超出声明范围" }
-                        output.write(buffer, 0, read)
-                        written += read
-                        windowBytes += read
-                        val now = System.currentTimeMillis()
-                        val elapsed = now - lastReportMs
-                        if (elapsed >= 600L) {
-                            reportProgress(task.taskId, written, total, 0, 1, windowBytes * 1000L / elapsed)
-                            windowBytes = 0L
-                            lastReportMs = now
-                        }
-                    }
-                }
-            }
-            check(total < 0 || written == total) { "直链文件下载不完整" }
-            written
-        }
+        val transfer = DirectDownload(
+            downloadHttpClient, buildRequest(mediaUrl, headers).build(), partFile, task.totalBytes
+        ) { written, total, speed -> reportProgress(task.taskId, written, total, 0, 1, speed) }
+        val downloaded = transfer.transfer(source, threads)
+        coroutineContext.ensureActive()
         markCompleted(
             task = task,
             streamType = DownloadTaskEntity.STREAM_DIRECT,
@@ -521,6 +480,7 @@ object OfflineDownloadManager {
             tempFile = partFile,
             localFile = finalFile
         )
+        transfer.clearVersion()
     }
 
     private data class HlsSegmentJob(
@@ -537,7 +497,8 @@ object OfflineDownloadManager {
         playlistUrl: String,
         initialPlaylistBody: String?,
         headers: Map<String, String>,
-        saveDir: File
+        saveDir: File,
+        threads: Int
     ) {
         var currentBaseUrl = playlistUrl
         var m3u8Content = initialPlaylistBody ?: fetchText(currentBaseUrl, headers)
@@ -653,53 +614,40 @@ object OfflineDownloadManager {
         }
 
         val totalSegs = segmentJobs.size
-        val completedSegs = AtomicInteger(0)
-        val cumulativeBytes = AtomicLong(0L)
-        val windowBytes = AtomicLong(0L)
-        val lastReportMs = AtomicLong(System.currentTimeMillis())
+        var completedSegs = 0
+        var cumulativeBytes = 0L
+        var windowBytes = 0L
+        var lastReportMs = System.nanoTime() / 1_000_000L
 
         // 统计已存在的完整分片（分片级断点续传）
         val pendingJobs = ArrayList<HlsSegmentJob>()
         for (job in segmentJobs) {
             val f = File(saveDir, job.localFileName)
             if (f.isFile && f.length() > 0L) {
-                completedSegs.incrementAndGet()
-                cumulativeBytes.addAndGet(f.length())
+                completedSegs++
+                cumulativeBytes += f.length()
             } else {
                 pendingJobs.add(job)
             }
         }
 
-        reportProgress(task.taskId, cumulativeBytes.get(), -1L, completedSegs.get(), totalSegs, 0L)
+        reportProgress(task.taskId, cumulativeBytes, -1L, completedSegs, totalSegs, 0L)
 
-        // 3. 4 路并发下载缺失分片（单分片支持 3 次瞬态重试）
-        if (pendingJobs.isNotEmpty()) {
-            val sem = Semaphore(HLS_SEGMENT_CONCURRENCY)
-            coroutineScope {
-                pendingJobs.map { segJob ->
-                    async(Dispatchers.IO) {
-                        sem.withPermit {
-                            coroutineContext.ensureActive()
-                            val bytesWritten = downloadSingleSegmentWithRetry(
-                                url = segJob.remoteUrl,
-                                headers = headers,
-                                destFile = File(saveDir, segJob.localFileName)
-                            )
-                            val doneNow = completedSegs.incrementAndGet()
-                            val totalBytesNow = cumulativeBytes.addAndGet(bytesWritten)
-                            val winNow = windowBytes.addAndGet(bytesWritten)
-
-                            val now = System.currentTimeMillis()
-                            val prev = lastReportMs.get()
-                            val elapsed = now - prev
-                            if (elapsed >= 600L && lastReportMs.compareAndSet(prev, now)) {
-                                windowBytes.addAndGet(-winNow)
-                                val speed = (winNow * 1000L) / elapsed
-                                reportProgress(task.taskId, totalBytesNow, -1L, doneNow, totalSegs, speed)
-                            }
-                        }
-                    }
-                }.awaitAll()
+        // 3. 仅串行合并进度，不在锁内请求网络或写视频文件。
+        val progressLock = Mutex()
+        pendingJobs.downloadConcurrently(threads) { segJob ->
+            val size = downloadSingleSegmentWithRetry(segJob.remoteUrl, headers, File(saveDir, segJob.localFileName))
+            progressLock.withLock {
+                completedSegs++
+                cumulativeBytes += size
+                windowBytes += size
+                val now = System.nanoTime() / 1_000_000L
+                val elapsed = now - lastReportMs
+                if (elapsed >= 600L) {
+                    reportProgress(task.taskId, cumulativeBytes, -1L, completedSegs, totalSegs, windowBytes * 1000L / elapsed)
+                    windowBytes = 0L
+                    lastReportMs = now
+                }
             }
         }
 
@@ -711,7 +659,7 @@ object OfflineDownloadManager {
         markCompleted(
             task = task,
             streamType = DownloadTaskEntity.STREAM_HLS,
-            downloadedBytes = cumulativeBytes.get(),
+            downloadedBytes = cumulativeBytes,
             totalSegments = totalSegs,
             tempFile = tmpIndex,
             localFile = localM3u8,
@@ -731,7 +679,8 @@ object OfflineDownloadManager {
             try {
                 if (tmpFile.exists()) tmpFile.delete()
                 val req = buildRequest(url, headers).build()
-                downloadHttpClient.newCall(req).execute().use { resp ->
+                val context = coroutineContext
+                return downloadHttpClient.newCall(req).readOnWorker { resp ->
                     val expected = resp.validatedTransferSize() ?: error("分片响应不完整 (HTTP ${resp.code()})")
                     val body = resp.body() ?: throw IllegalStateException("分片数据为空")
                     var written = 0L
@@ -739,7 +688,7 @@ object OfflineDownloadManager {
                         FileOutputStream(tmpFile).use { output ->
                             val buf = ByteArray(16 * 1024)
                             while (true) {
-                                coroutineContext.ensureActive()
+                                context.ensureActive()
                                 val n = input.read(buf)
                                 if (n == -1) break
                                 output.write(buf, 0, n)
@@ -748,9 +697,9 @@ object OfflineDownloadManager {
                             output.flush()
                         }
                     }
-                    coroutineContext.ensureActive()
+                    context.ensureActive()
                     tmpFile.publishDownload(destFile, if (expected >= 0) expected else written)
-                    return written
+                    written
                 }
             } catch (ce: CancellationException) {
                 tmpFile.delete()

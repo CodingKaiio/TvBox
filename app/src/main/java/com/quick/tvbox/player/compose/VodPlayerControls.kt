@@ -85,6 +85,8 @@ internal fun VodPlayerControls(
     episodesOpen: Boolean = false,
     dialogOpen: Boolean = false,
     onMenu: (() -> Unit)? = null,
+    onOfflineNext: (() -> Unit)? = null,
+    onOfflinePrevious: (() -> Unit)? = null,
     header: @Composable RowScope.() -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
     video: @Composable (VodTransport, () -> Unit) -> Unit
@@ -177,6 +179,14 @@ internal fun VodPlayerControls(
                 return@onPreviewKeyEvent code != KeyEvent.KEYCODE_BACK
             }
             when {
+                code == KeyEvent.KEYCODE_MEDIA_NEXT && onOfflineNext != null -> {
+                    if (event.repeatCount == 0) onOfflineNext()
+                    true
+                }
+                code == KeyEvent.KEYCODE_MEDIA_PREVIOUS && onOfflinePrevious != null -> {
+                    if (event.repeatCount == 0) onOfflinePrevious()
+                    true
+                }
                 code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || (surfaceFocused &&
                     (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)) -> {
                     if (event.repeatCount == 0) transport.toggle()

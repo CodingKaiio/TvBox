@@ -118,7 +118,8 @@ adb shell am start -n com.quick.tvbox/com.quick.tvbox.MainActivity
         │   └── RoomDataManger.java   # 观看历史 (VodRecord)、收藏 (VodCollect)、网盘 (StorageDrive) 业务封装
         ├── download/                 # 离线缓存下载引擎
         │   ├── DownloadTransfer.kt   # 探测限 1 KiB，索引限 4 MiB；校验 206/416、文件转正及离线分片完整性
-        │   ├── OfflineDownloadManager.kt    # 核心下载调度器：无头复用 PlayUrlResolver 解析嗅探、401/403/410 自动刷直链、直链 Range 断点续传、HLS M3U8 选流/去广告/#EXT-X-KEY 密钥本地化/4并发分片续传与 local_index.m3u8 生成
+        │   ├── DirectDownload.kt     # Range 并发、顺序写入连续断点，版本/范围异常回退单路
+        │   ├── OfflineDownloadManager.kt    # 无头解析/鉴权刷新；最多2任务，每集1–8路（默认4）；HLS选流、去广告、KEY/MAP、分片续传
         │   └── DownloadForegroundService.kt # Android 前台通知服务 (dataSync)，实时显示网速与进度，空闲自动销毁
         ├── event/
         │   └── AppEventBus.kt        # 全局协程 SharedFlow 事件总线（替代 EventBus）
@@ -161,7 +162,9 @@ adb shell am start -n com.quick.tvbox/com.quick.tvbox.MainActivity
                 ├── LivePlayScreen.kt     # 电视直播页（自动横屏沉浸、三栏分组/频道/EPG 抽屉、遥控器上下换台与数字键选台）
                 ├── SearchScreen.kt       # 历史与热播词、聚搜（TV 6×6 键盘+4列结果；手机3列）
                 ├── FastSearchScreen.kt   # 按站点分栏快速聚搜页
-                ├── DownloadScreen.kt     # 离线缓存管理中心（按剧集聚合断网连播 + 实时下载队列）与 EpisodeBatchDownloadDialog 选集批量缓存弹窗
+                ├── DownloadScreen.kt     # 缓存、下载队列、批量选集
+                ├── DownloadThreadSettings.kt # 设置与缓存页共用；任务启动/恢复读 Hawk
+                ├── OfflinePlaylist.kt    # 同站同片同线路按原序离线连播，前后集跳过缺损
                 ├── MobileMineScreen.kt   # 我的：历史/收藏/缓存、续看、订阅/网盘/推送/设置
                 ├── DriveScreen.kt        # 本地/WebDAV/Alist 媒体库浏览与同名外挂字幕自动挂载连播页
                 ├── ToolsScreens.kt       # HistoryScreen(观看历史)、CollectScreen(我的收藏)、PushScreen(直链磁力播放与远控二维码)、AppsScreen(本机应用)

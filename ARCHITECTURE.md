@@ -19,7 +19,7 @@
 | **通信与持久化** | **`AppEventBus` (`SharedFlow`)** + **Room v4 (`Flow` DAO)** + **Hawk** | Room v4 新增 `vod_download` 离线下载任务表及无损 `MIGRATION_3_4` |
 | **图片加载引擎** | **Coil 3 (`TvBoxCoilLoader`)** | 复用带 DoH / Conscrypt SSL 的 `OkHttp3`，支持 `@Referer=`/豆瓣防盗链、`data:` Base64 与 `RGB_565` 低显存直出 |
 | **播放器内核** | **纯 AndroidX Media3 ExoPlayer `1.8.0` + NextLib FFmpeg + `MediaSessionService`** | 支持在线流媒体与本地 `file://` 离线重写 M3U8 零网络秒播 |
-| **离线缓存下载引擎** | **`OfflineDownloadManager` + `DownloadForegroundService`** | 原生支持 MP4/MKV/FLV/TS 直链 `Range` 断点续传 + HLS M3U8 多码率选流、去广告、`#EXT-X-KEY` AES-128 密钥本地化与 4 并发分片断点下载 |
+| **离线缓存下载引擎** | **`OfflineDownloadManager` + `DownloadForegroundService`** | 直链 `Range` 和 HLS 均支持并发、断点续传；每个视频 1–8 路，默认 4 路 |
 | **原生库编译与对齐** | NDK `28.1.13356709` + CMake `3.22.1` | `:quickjs` C/C++ (`2021-03-27` `BC_VERSION = 1`) 源码编译，全 APK 所有 `.so` 100% 满足 `>= 16 KB` 页对齐 |
 
 ---
@@ -98,7 +98,7 @@ com.quick.tvbox
 ├── cache/                        # Room v4 实体与响应式 Flow DAO (DownloadTaskEntity, DownloadTaskDao, VodRecordDao, VodCollectDao 等)
 ├── catvod/                       # CatVod 爬虫运行时与加密 JAR 桥接器 (JarLoader, JsLoader, DexPackageRemapper, OkHttp)
 ├── data/                         # Room v4 数据库管理、迁移及快照恢复 (AppDataBase, AppDataManager, LocalBackup)
-├── download/                     # 离线调度、传输校验与前台服务 (OfflineDownloadManager, DownloadTransfer, DownloadForegroundService)
+├── download/                     # 离线调度、分片传输与前台服务 (OfflineDownloadManager, DirectDownload, DownloadTransfer, DownloadForegroundService)
 ├── event/                        # 协程事件总线 (AppEventBus, RefreshEvent, ServerEvent)
 ├── player/
 │   ├── compose/                  # ComposeVideoPlayer 渲染、字幕与弹幕；VodPlayerControls 播控，EpisodeSelector 选集，VodPlayerOsd 全屏功能
@@ -136,11 +136,12 @@ com.quick.tvbox
 ### 4.2 全格式离线缓存下载引擎（`OfflineDownloadManager`）
 1. **无头复用解析嗅探管线**：下载任务启动时后台调用 `PlayUrlResolver` 完成 Spider `playerContent`、VIP `ParseBean` 或无头 WebView 嗅探，获取真实流地址与防盗链请求头（`User-Agent`、`Referer`、`Cookie`）；若断点续传时遇到防盗链 Token 过期（HTTP `401`/`403`/`410`），引擎自动重新解析刷新直链并无缝续传。
 2. **双流协议原生离线化**：
-   - **渐进式直链流**：`DownloadTransfer` 最多探测 1 KiB。续传只拼接范围起点、终点、总长和实际长度都正确的 206；200 覆盖重写，416 必须能证明非空断点已达总长。范围不匹配只尝试一次从头下载。同目录临时文件验长并成功改名后才标完成。
-   - **HLS**：下载模式绕开播放器的全局 M3U8/DASH 代理，不停止正在播放的 P2P。206 探测后重取完整清单（上限 4 MiB），选择最高带宽子流，按广告规则处理分片，本地化 KEY/MAP，生成引用同目录文件的 `local_index.m3u8`。队列调度串行，最多 2 个任务、每集 4 并发分片；取消后等待旧任务退出再复用断点。
+   - **并发上限**：`DownloadThreadSettings` 供缓存页和设置页共用，Hawk `download_threads` 保存每视频 1–8 路上限，默认 4。队列串行调度，最多同时传输 2 集。任务启动或恢复时读取设置，取消后等旧任务退出再复用断点。
+   - **渐进式直链流**：仅在 1 KiB 探测返回匹配的 206 且剩余大于 256 KiB 时启用并发。`DirectDownload` 每路最多占用 1 MiB 分片缓冲，滑动窗口乱序收取、顺序追加到 `.part`，不预分配整个文件。每块校验位置、总长、编码及实际字节数；有强 ETag 或 Last-Modified 时保存 `.part.validator` 并携带 If-Range。版本变化、范围异常回退单路整文件，兼容原有连续断点。200 覆盖重写，416 必须证明非空断点已到末尾。同目录临时文件验长并成功改名后才标完成。
+   - **HLS**：下载模式绕开播放器的全局 M3U8/DASH 代理，不停止正在播放的 P2P。206 探测后重取完整清单（上限 4 MiB），选择最高带宽子流，按广告规则处理分片，本地化 KEY/MAP。`downloadConcurrently` 用固定数量的 IO 协程领取缺失分片，串行汇总进度，最后生成引用同目录文件的 `local_index.m3u8`。
 3. **前台通知服务与断网零缓冲连播**：
    - 活跃下载期间自动拉起 `DownloadForegroundService`（`dataSync` 类型），通知栏实时展示下载任务数、总进度与实时网速，点击通知直达「离线缓存」页。
-   - `DownloadScreen` 按点选任务 ID 定位，本地文件或所选 HLS 的分片/密钥缺失时提示重新下载，不回退到首集。删剧须确认，只删弹窗快照内仍未变化的已完成任务，不清空下载队列。
+   - `DownloadScreen` 将同站、同片、同线路的已完成项按原始下标构成 `OfflinePlaylist`，按任务 ID、下标和路径定位。只在点选或切集时在 IO 完整检查目标，显式点选缺损集不回退首集；底栏上一集/下一集、遥控媒体键和片尾连播按当前顺序跳过缺损项，到边界不循环。只在内置播放器按文件路径续播，不请求线上解析。删剧须确认，只删弹窗快照内仍未变化的已完成任务，不清空下载队列。
 4. **临时缓存与持久数据分开清理**：设置页在 IO 调用 `FileUtils.cleanTemporaryCache`，只遍历 `cacheDir` 和可用的 `externalCacheDir` 的子项，保留根目录、`catvod_csp`、`catvod_jsapi`、`offline_downloads`，不跟随符号链接。不遍历 `filesDir` 或 `externalFilesDir`，因此不会移除主/子 JAR 或下载文件。活跃 Coil 内存/磁盘缓存、OkHttp DoH 缓存和 Media3 `SimpleCache` 分别通过 `clear`、`evictAll`、`removeResource` 清理，不递归删除在用的索引。恢复出厂设置是独立操作。
 
 ### 4.3 QuickJS `2021-03-27` 字节码对齐与加密 `csp.jar` 二进制 ABI 桥接
@@ -171,4 +172,4 @@ com.quick.tvbox
 ### 4.6 本地备份及验证
 `LocalBackup` 用独立 Room 快照保存历史、收藏、网盘和搜索记录，以及 Hawk 配置、可选壁纸。新存档含 SHA-256 清单，兼容旧版 v1–4 数据库。只恢复可信存档；摘要不提供来源认证，换机或重装后密钥不同可能无法解密。先校验私有副本，再在原 Room 实例内事务导入，配置或壁纸失败时尝试回滚；不覆盖本机 `cache`、`vod_download` 或媒体文件。恢复前须暂停下载。成功后重建任务栈并重新加载配置，不强杀应用进程。文件和 SQLite 不构成跨介质原子事务。
 
-纯 JVM 回归：`./gradlew testTvArm64DebugUnitTest testMobileArm64DebugUnitTest`。覆盖 clan 地址与编码、嵌套资源、频道列表、续传及 HLS 文件、搜索取消与选站、选集分组与倒序、变速定位及时间边界。`FileUtilsTest` 验证清理边界和活跃缓存，`EpisodeRequestTest` 验证本地优先、进度键、异常回退、过期结果与线路标记。播放手势、系统文档授权、备份恢复与页面焦点需另做设备验证。
+纯 JVM 回归：`./gradlew testTvArm64DebugUnitTest testMobileArm64DebugUnitTest`。覆盖 clan 地址与编码、嵌套资源、频道列表、续传及 HLS 文件、搜索取消与选站、选集分组与倒序、变速定位及时间边界。`DirectDownloadTest` 验证并发上限、乱序写入、断点换线程、版本及范围回退；`OfflinePlaylistTest` 验证线路隔离、跨组切集和缺损跳过。`FileUtilsTest` 验证清理边界和活跃缓存，`EpisodeRequestTest` 验证本地优先、进度键、异常回退、过期结果与线路标记。播放手势、系统文档授权、备份恢复与页面焦点需另做设备验证。

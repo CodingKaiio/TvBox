@@ -123,7 +123,7 @@ fun DownloadScreen(
         availBytes = a
     }
 
-    val expandedSeriesMap = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedSeriesMap = remember { mutableStateMapOf<Pair<String, String>, Boolean>() }
     var deleteSelection by remember { mutableStateOf<List<DownloadTaskEntity>?>(null) }
     var playSelection by remember { mutableStateOf<DownloadTaskEntity?>(null) }
     var missingEpisode by remember { mutableStateOf<DownloadTaskEntity?>(null) }
@@ -134,37 +134,13 @@ fun DownloadScreen(
             playSelection = null
             return@LaunchedEffect
         }
-        val sortedValid = withContext(Dispatchers.IO) {
-            completedTasks.filter {
-                it.sourceKey == startTask.sourceKey && it.vodId == startTask.vodId &&
-                    OfflineDownloadManager.hasLocalEpisode(it, verifySegments = it.taskId == startTask.taskId)
-            }.sortedBy { it.episodeIndex }
-        }
+        val vod = OfflinePlaylist.create(completedTasks, startTask)
         if (playSelection != startTask) return@LaunchedEffect
         playSelection = null
         if (startTask !in allTasks) return@LaunchedEffect
-        val targetPos = sortedValid.indexOfFirst { it.taskId == startTask.taskId }
-        if (targetPos < 0) {
+        if (vod == null) {
             missingEpisode = startTask
             return@LaunchedEffect
-        }
-        val flagName = "离线缓存"
-        val vod = VodInfo().apply {
-            id = "offline_${startTask.sourceKey}_${startTask.vodId}"
-            name = startTask.vodName
-            pic = startTask.vodPic
-            sourceKey = ""
-            playFlag = flagName
-            playGroupCount = 20
-            playGroup = targetPos / 20
-            playIndex = targetPos % 20
-            playNote = sortedValid[targetPos].episodeName
-            seriesFlags = arrayListOf(VodInfo.VodSeriesFlag(flagName))
-            seriesMap = linkedMapOf(
-                flagName to sortedValid.map { item ->
-                    VodInfo.VodSeries(item.episodeName, item.localPlayPath)
-                }
-            )
         }
         NavSessionStore.prepareVodPlay(sourceKey = "", vodInfo = vod)
         onNavigateVodPlay()
@@ -206,6 +182,13 @@ fun DownloadScreen(
     val horizontalPad = if (isMobile) 14.dp else 24.dp
     val verticalPad = if (isMobile) 10.dp else 16.dp
 
+    @Composable fun queueActions() {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TvActionButton("全部开始", { OfflineDownloadManager.resumeAll() }, icon = Icons.Default.PlayArrow, compact = true)
+            TvActionButton("全部暂停", { OfflineDownloadManager.pauseAll() }, icon = Icons.Default.Pause, compact = true)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -245,21 +228,9 @@ fun DownloadScreen(
                 }
             }
 
-            if (queueTasks.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TvActionButton(
-                        text = "全部开始",
-                        icon = Icons.Default.PlayArrow,
-                        compact = true,
-                        onClick = { OfflineDownloadManager.resumeAll() }
-                    )
-                    TvActionButton(
-                        text = "全部暂停",
-                        icon = Icons.Default.Pause,
-                        compact = true,
-                        onClick = { OfflineDownloadManager.pauseAll() }
-                    )
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DownloadThreadsButton()
+                if (!isMobile && queueTasks.isNotEmpty()) queueActions()
             }
         }
 
@@ -267,7 +238,7 @@ fun DownloadScreen(
 
         // Tab 切换栏
         val groupedCompleted = remember(completedTasks) {
-            completedTasks.groupBy { "${it.sourceKey}|${it.vodId}" }
+            completedTasks.groupBy { it.sourceKey to it.vodId }
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -313,7 +284,9 @@ fun DownloadScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(seriesEntries, key = { it.key }) { (seriesKey, episodes) ->
-                        val sortedEps = remember(episodes) { episodes.sortedBy { it.episodeIndex } }
+                        val sortedEps = remember(episodes) {
+                            episodes.sortedWith(compareBy({ it.playFlag }, { it.episodeIndex }))
+                        }
                         val first = sortedEps.first()
                         val totalSeriesBytes = remember(sortedEps) { sortedEps.sumOf { it.downloadedBytes.coerceAtLeast(0L) } }
                         val isExpanded = expandedSeriesMap[seriesKey] ?: (seriesEntries.size <= 3)
@@ -384,7 +357,12 @@ fun DownloadScreen(
                             if (isExpanded) {
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    sortedEps.forEach { epTask ->
+                                    sortedEps.forEachIndexed { index, epTask ->
+                                        if (first.playFlag != sortedEps.last().playFlag &&
+                                            sortedEps.getOrNull(index - 1)?.playFlag != epTask.playFlag) {
+                                            Text(epTask.playFlag.ifBlank { "默认线路" }, color = Color.LightGray,
+                                                fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -451,6 +429,10 @@ fun DownloadScreen(
                     Text("当前没有正在进行的下载任务", color = Color(0x88FFFFFF), fontSize = 15.sp)
                 }
             } else {
+                if (isMobile) {
+                    queueActions()
+                    Spacer(Modifier.height(8.dp))
+                }
                 val posterPlaceholder = remember { ColorPainter(Color(0xFF1B1F2E)) }
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
