@@ -61,7 +61,7 @@ object OfflineDownloadManager {
     private const val HLS_SEGMENT_CONCURRENCY = 4
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val gson = Gson()
 
     // 队列变更、选取和登记任务均在同一个串行 IO 调度器上执行；网络传输仍使用普通 IO 池。
@@ -931,23 +931,23 @@ object OfflineDownloadManager {
     }
 
     /** 文件检查必须在 IO 线程执行，连播列表仅检查入口，点选的 HLS 再校验分片。 */
-    fun hasLocalEpisode(task: DownloadTaskEntity, verifySegments: Boolean = false): Boolean {
-        if (!task.isCompleted) return false
+    fun hasLocalEpisode(task: DownloadTaskEntity, verifySegments: Boolean = false): Boolean =
+        localEpisodeFile(task, verifySegments) != null
+
+    internal fun localEpisodeFile(task: DownloadTaskEntity, verifySegments: Boolean): File? {
+        if (!task.isCompleted) return null
         return try {
-            val localPlayPath = task.localPlayPath
-            val path = if (localPlayPath.startsWith("file://")) {
-                Uri.parse(localPlayPath).path.orEmpty()
-            } else {
-                localPlayPath
+            val path = task.localPlayPath
+            val file = if (path.startsWith("file:")) File(URI(path)) else File(path)
+            if (!file.isAbsolute || !file.isFile || !file.canRead() || file.length() <= 0) return null
+            if (task.streamType == DownloadTaskEntity.STREAM_HLS || file.extension.equals("m3u8", true)) {
+                if (verifySegments && !file.hasPlaylistFiles(task.totalSegments, task.totalBytes)) return null
+            } else if (task.totalBytes > 0 && file.length() != task.totalBytes) {
+                return null
             }
-            val file = File(path)
-            if (!file.isFile || file.length() <= 0) return false
-            when (task.streamType) {
-                DownloadTaskEntity.STREAM_HLS -> !verifySegments || file.hasPlaylistFiles(task.totalSegments)
-                else -> task.totalBytes <= 0 || file.length() == task.totalBytes
-            }
+            file
         } catch (_: Exception) {
-            false
+            null
         }
     }
 

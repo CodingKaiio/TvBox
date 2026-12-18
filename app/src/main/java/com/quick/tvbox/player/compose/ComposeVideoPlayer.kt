@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,10 +98,10 @@ private enum class GestureHudMode {
  * 2. 支持详情页小窗与全屏无缝挂载同一个 ExoPlayerEngine 实例（零黑屏、零重新缓冲）；
  * 3. 内置纯 Compose 外挂/内嵌字幕渲染层（SRT/ASS/SSA/VTT，10 套配色阴影、字号与毫秒时间偏移）；
  * 4. 内置 DanmakuFlameMaster 弹幕层联动；
- * 5. 内置手机触屏手势（单击显隐 OSD、双击播放/暂停、长按 2.0x 倍速、左半屏上下滑调亮度、右半屏上下滑调音量、水平滑动进度预览）。
+ * 5. 点播左右分区跳转/长按变速、左亮度右音量、横滑预览；直播保留自己的点击和长按行为。
  */
 @Composable
-fun ComposeVideoPlayer(
+internal fun ComposeVideoPlayer(
     engine: ExoPlayerEngine,
     modifier: Modifier = Modifier,
     enableTouchGestures: Boolean = true,
@@ -110,15 +111,18 @@ fun ComposeVideoPlayer(
     subtitleStyleIndex: Int = SubtitleHelper.getTextStyle(),
     subtitleDelayMs: Int = SubtitleHelper.getTimeDelay(),
     danmuReloadVersion: Int = 0,
+    transport: VodTransport? = null,
     onSingleTap: () -> Unit = {},
     onDoubleTap: () -> Unit = { engine.togglePlayPause() }
 ) {
     val context = LocalContext.current
     val uiState by engine.uiState.collectAsState()
+    val singleTap by rememberUpdatedState(onSingleTap)
+    val doubleTap by rememberUpdatedState(onDoubleTap)
     val useTextureView = remember { Hawk.get(HawkConfig.PLAY_RENDER, 0) == 0 }
 
     // 触屏手势浮层状态（仅局部重组，不影响视频帧渲染）
-    var hudMode by remember { mutableStateOf(GestureHudMode.NONE) }
+    var hudMode by remember(transport) { mutableStateOf(GestureHudMode.NONE) }
     var hudPercent by remember { mutableFloatStateOf(0f) }
     var hudSeekTargetMs by remember { mutableLongStateOf(0L) }
     var hudSeekDeltaMs by remember { mutableLongStateOf(0L) }
@@ -130,11 +134,19 @@ fun ComposeVideoPlayer(
             .then(
                 if (enableTouchGestures) {
                     Modifier
-                        .pointerInput(Unit) {
+                        .then(if (transport != null) Modifier.scanOnHold(transport) else Modifier)
+                        .pointerInput(transport) {
                             detectTapGestures(
-                                onTap = { onSingleTap() },
-                                onDoubleTap = { onDoubleTap() },
-                                onLongPress = {
+                                onTap = { singleTap() },
+                                onDoubleTap = { point ->
+                                    when {
+                                        transport == null -> doubleTap()
+                                        point.x < size.width * 0.35f -> transport.jump(SeekDirection.BACK)
+                                        point.x > size.width * 0.65f -> transport.jump(SeekDirection.FORWARD)
+                                        else -> transport.toggle()
+                                    }
+                                },
+                                onLongPress = if (transport != null) null else { _ ->
                                     engine.setTempSpeedBoost(true)
                                     hudMode = GestureHudMode.BOOST_2X
                                 },
@@ -147,7 +159,7 @@ fun ComposeVideoPlayer(
                                 }
                             )
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(transport) {
                             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                             var dragStartOffset = Offset.Zero
@@ -160,6 +172,7 @@ fun ComposeVideoPlayer(
 
                             detectDragGestures(
                                 onDragStart = { offset ->
+                                    transport?.draggingVideo = true
                                     dragStartOffset = offset
                                     axisLocked = 0
                                     totalDx = 0f
@@ -171,13 +184,16 @@ fun ComposeVideoPlayer(
                                     startBrightness = if (winBright in 0f..1f) winBright else 0.5f
                                 },
                                 onDragEnd = {
-                                    if (axisLocked == 1 && engine.getDuration() > 0) {
+                                    if (hudMode == GestureHudMode.SEEK && engine.getDuration() > 0 && transport?.canSeek != false) {
                                         engine.seekTo(hudSeekTargetMs)
+                                        transport?.show()
                                     }
+                                    transport?.draggingVideo = false
                                     axisLocked = 0
                                     hudMode = GestureHudMode.NONE
                                 },
                                 onDragCancel = {
+                                    transport?.draggingVideo = false
                                     axisLocked = 0
                                     hudMode = GestureHudMode.NONE
                                 },
@@ -195,12 +211,11 @@ fun ComposeVideoPlayer(
                                     }
                                     if (axisLocked == 1) {
                                         val duration = engine.getDuration()
-                                        if (duration > 0) {
-                                            // 划过整个屏幕宽度最大快进/快退 180 秒（或总时长 1/3）
+                                        if (duration > 0 && transport?.canSeek != false) {
                                             val maxSeekSpan = minOf(duration, 180_000L).coerceAtLeast(30_000L)
                                             val delta = ((totalDx / w) * maxSeekSpan).toLong()
-                                            hudSeekDeltaMs = delta
                                             hudSeekTargetMs = (startPosMs + delta).coerceIn(0L, duration)
+                                            hudSeekDeltaMs = hudSeekTargetMs - startPosMs
                                             hudPercent = (hudSeekTargetMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
                                             hudMode = GestureHudMode.SEEK
                                         }
@@ -254,7 +269,8 @@ fun ComposeVideoPlayer(
         }
 
         // 1. 视频渲染层（SurfaceView / TextureView 绑定共享 ExoPlayer）
-        val exoPlayer = remember(engine, uiState.currentUrl) { engine.getOrCreatePlayer() }
+        // 从播控菜单切换解码器时 URL 不变，但需要把画面重新挂到新内核。
+        val exoPlayer = remember(engine, uiState.mediaGeneration) { engine.getOrCreatePlayer() }
         if (useTextureView) {
             AndroidView(
                 factory = { ctx ->
@@ -316,7 +332,7 @@ fun ComposeVideoPlayer(
         )
 
         // 4. 解析中 / 缓冲中 / 错误状态提示浮层
-        if (uiState.isResolving || uiState.isBuffering) {
+        if (uiState.isResolving || (uiState.isBuffering && transport?.direction == null)) {
             var netSpeed by remember { mutableStateOf("0 KB/s") }
             LaunchedEffect(uiState.isResolving, uiState.isBuffering) {
                 while (isActive) {

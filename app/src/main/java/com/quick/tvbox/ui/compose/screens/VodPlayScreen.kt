@@ -19,22 +19,74 @@ import com.orhanobut.hawk.Hawk
 import com.quick.tvbox.MainActivity
 import com.quick.tvbox.bean.ParseBean
 import com.quick.tvbox.bean.VodInfo
+import com.quick.tvbox.cache.DownloadTaskEntity
 import com.quick.tvbox.cache.RoomDataManger
+import com.quick.tvbox.data.AppDataManager
+import com.quick.tvbox.download.OfflineDownloadManager
 import com.quick.tvbox.player.compose.FullscreenVodPlayerContainer
+import com.quick.tvbox.player.compose.rememberEpisodeDownloads
 import com.quick.tvbox.player.engine.ExoPlayerEngine
 import com.quick.tvbox.player.engine.PlayUrlResolver
 import com.quick.tvbox.player.engine.ResolvedPlayMedia
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.MD5
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.net.URI
+
+/** 在切集前固定线路、绝对下标和原始地址；命中本地只换媒体，不换在线进度键和字幕键。 */
+internal class EpisodeRequest(
+    private val sourceKey: String, private val vodId: String?, private val flag: String, private val index: Int,
+    private val url: String, episodeName: String?
+) {
+    // 下载页的连播列表随增删重排，仍按文件路径续播。
+    private val localList = sourceKey.isEmpty() && url.isNotBlank()
+    val progressKey = if (localList) "local_${Uri.encode(url)}" else "$sourceKey$vodId$flag$index"
+    val subtitleKey = if (localList) "$progressKey-subt" else "$sourceKey-$vodId-$flag-$index-$episodeName-subt"
+
+    suspend fun resolve(
+        isCurrent: () -> Boolean,
+        playLocal: (ResolvedPlayMedia) -> Unit,
+        resolveOnline: () -> Unit,
+        getTask: (String) -> DownloadTaskEntity? = { AppDataManager.get().downloadTaskDao.getById(it) }
+    ) {
+        val localUrl = if (sourceKey.isEmpty() || vodId.isNullOrEmpty()) null else withContext(Dispatchers.IO) {
+            try {
+                val id = OfflineDownloadManager.buildTaskId(sourceKey, vodId, flag, index)
+                val task = getTask(id) ?: return@withContext null
+                // 旧任务键沿用低字节 MD5；核对原字段，不能因键碰撞播放另一条线路。
+                if (task.sourceKey != sourceKey || task.vodId != vodId || task.playFlag != flag ||
+                    task.episodeIndex != index) return@withContext null
+                val file = OfflineDownloadManager.localEpisodeFile(task, verifySegments = true) ?: return@withContext null
+                URI("file", "", file.absolutePath, null).toASCIIString()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 离线记录或存储不可读不应阻断正常点播。
+                null
+            }
+        }
+        if (!isCurrent()) return
+        if (localUrl == null) resolveOnline()
+        else playLocal(ResolvedPlayMedia(url = localUrl, progressKey = progressKey, subtitleCacheKey = subtitleKey))
+    }
+
+    fun resolveOnline(resolver: PlayUrlResolver) {
+        resolver.resolveVodEpisode(sourceKey, flag, url, progressKey, subtitleKey)
+    }
+}
 
 /** 小窗与独立点播共享相同的请求生命周期；解析中的选集不持有可写进度。 */
 internal class VodPlaybackSession(
     private val engine: ExoPlayerEngine,
     private val activity: Activity?,
+    private val scope: CoroutineScope,
     private val introSeconds: () -> Int
 ) {
     var showParseSelector by mutableStateOf(false)
@@ -45,6 +97,14 @@ internal class VodPlaybackSession(
     var subtitleCacheKey by mutableStateOf("")
         private set
     private var playingVod: VodInfo? = null
+    private var episodeLookup: Job? = null
+    private var localFallback: EpisodeRequest? = null
+
+    private fun cancelEpisode() {
+        episodeLookup?.cancel()
+        episodeLookup = null
+        localFallback = null
+    }
 
     private val resolver = PlayUrlResolver(
         hostActivityProvider = { activity },
@@ -59,9 +119,19 @@ internal class VodPlaybackSession(
     fun bind(outroSeconds: () -> Int, onCompletion: () -> Unit) {
         engine.bindPlayback(
             owner = this,
-            onReplaced = { resolver.cancelPending(stopP2P = true) },
+            onReplaced = {
+                cancelEpisode()
+                resolver.cancelPending(stopP2P = true)
+            },
             onErrorRetry = {
-                resolver.tryNextQueuedVideo {
+                // 校验后仍可能被用户删掉；本地读取失败只重试一次原在线地址。
+                val fallback = localFallback
+                if (fallback != null) {
+                    localFallback = null
+                    engine.stop()
+                    fallback.resolveOnline(resolver)
+                    true
+                } else resolver.tryNextQueuedVideo {
                     engine.stop()
                     engine.setResolvingStatus("正在尝试备用地址...")
                 }
@@ -92,34 +162,51 @@ internal class VodPlaybackSession(
             )
             if (!launched) engine.setErrorStatus("无法启动外部播放器")
         } else {
-            engine.playResolved(this, media, introSeconds()) {
-                (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false ||
-                    Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0) == 1
-            }
+            playInternal(media)
+        }
+    }
+
+    private fun playInternal(media: ResolvedPlayMedia) {
+        engine.playResolved(this, media, introSeconds()) {
+            (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false ||
+                Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0) == 1
         }
     }
 
     fun playEpisode(sourceKey: String, info: VodInfo, flag: String, index: Int, resetProgress: Boolean) {
         if (!engine.ownsPlayback(this)) return
         val ep = info.seriesMap?.get(flag)?.getOrNull(index) ?: return
-        val url = ep.url.orEmpty()
-        // 离线列表会因下载、删除而重排；本地媒体按文件本身续播，不复用列表下标。
-        val local = sourceKey.isEmpty() && url.isNotBlank()
-        val key = if (local) "local_${Uri.encode(url)}" else "$sourceKey${info.id}$flag$index"
+        val request = EpisodeRequest(sourceKey, info.id, flag, index, ep.url.orEmpty(), ep.name)
+        cancelEpisode()
+        // 等待 Room 期间也要立即撤销上一集的嗅探、备用地址和回调，不改写全局代理。
+        resolver.cancelPending(stopP2P = false)
         engine.stop()
-        if (resetProgress) engine.clearProgress(key)
+        val generation = engine.uiState.value.mediaGeneration
+        if (resetProgress) engine.clearProgress(request.progressKey)
         playingVod = info
         showParseSelector = false
         currentParse = null
         externalSubtitleUrl = ""
-        subtitleCacheKey = if (local) "$key-subt" else "$sourceKey-${info.id}-$flag-$index-${ep.name}-subt"
+        subtitleCacheKey = request.subtitleKey
         val name = ep.name ?: "第${index + 1}集"
         engine.setResolvingStatus("正在解析 $name...", "${info.name} : $name")
-        resolver.resolveVodEpisode(sourceKey, flag, url, key, subtitleCacheKey)
+        episodeLookup = scope.launch {
+            request.resolve(
+                isCurrent = { engine.ownsPlayback(this@VodPlaybackSession) && engine.uiState.value.mediaGeneration == generation },
+                playLocal = { media ->
+                    localFallback = request
+                    // 应用私有目录的 file:// 不能直接交给第三方播放器。
+                    playInternal(media)
+                },
+                resolveOnline = { request.resolveOnline(resolver) }
+            )
+        }
     }
 
     fun playDirect(url: String, title: String?, headers: Map<String, String>?, subtitle: String, resetProgress: Boolean = false) {
         if (!engine.ownsPlayback(this)) return
+        cancelEpisode()
+        playingVod = null
         val key = "direct_" + MD5.string2MD5(url)
         engine.stop()
         if (resetProgress) engine.clearProgress(key)
@@ -130,11 +217,13 @@ internal class VodPlaybackSession(
 
     fun switchParse(parse: ParseBean) {
         if (!engine.ownsPlayback(this) || !showParseSelector) return
+        cancelEpisode()
         engine.stop()
         resolver.switchParseBean(parse)
     }
 
     fun stop() {
+        cancelEpisode()
         if (!engine.ownsPlayback(this)) return
         engine.stop()
         resolver.cancelPending(stopP2P = true)
@@ -146,6 +235,7 @@ internal class VodPlaybackSession(
     }
 
     fun release() {
+        cancelEpisode()
         resolver.release(stopP2P = engine.unbindPlayback(this))
     }
 }
@@ -179,7 +269,7 @@ fun VodPlayScreen(
         mutableIntStateOf(et)
     }
 
-    val playback = remember(engine, activity) { VodPlaybackSession(engine, activity) { skipIntroSec } }
+    val playback = remember(engine, activity) { VodPlaybackSession(engine, activity, scope) { skipIntroSec } }
 
     fun playCurrentSessionEpisode(resetProgress: Boolean = false) {
         val info = sessionVod ?: return
@@ -241,13 +331,13 @@ fun VodPlayScreen(
     FullscreenVodPlayerContainer(
         engine = engine,
         vodInfo = sessionVod,
+        downloads = rememberEpisodeDownloads(sessionSourceKey, sessionVod?.id),
         showParseSelector = playback.showParseSelector,
         currentParse = playback.currentParse,
         externalSubtitlePath = playback.externalSubtitleUrl,
         subtitleCacheKey = playback.subtitleCacheKey,
         skipIntroSec = skipIntroSec,
         skipOutroSec = skipOutroSec,
-        isEmbeddedInDetail = false,
         onSelectEpisode = { flag, globalIdx ->
             sessionVod?.let { info ->
                 info.playFlag = flag
@@ -255,6 +345,14 @@ fun VodPlayScreen(
                 info.playGroup = globalIdx / 20
                 info.playIndex = globalIdx % 20
                 playCurrentSessionEpisode()
+            }
+        },
+        onReverseOrder = { reverse ->
+            sessionVod?.let { info ->
+                info.reverseSort = reverse
+                if (sessionSourceKey.isNotEmpty()) {
+                    scope.launch(Dispatchers.IO) { RoomDataManger.insertVodRecord(sessionSourceKey, info) }
+                }
             }
         },
         onPlayNext = { stepEpisode(if (sessionVod?.reverseSort == true) -1 else 1) },

@@ -39,17 +39,12 @@
 > **硬性要求**：修改任何公共代码后，**必须同时编译验证 `tv` 与 `mobile` 两个渠道**，确保双端零编译错误、零回归！
 
 ```bash
-# 1. 同时编译 TV 横屏版与手机竖屏版 Debug APK（使用本机 JDK 17，如 Android Studio JBR 17）
+# JDK 17；Release 共用仓库外密钥（见 README），禁用调试签名兜底
+./gradlew testTvArm64DebugUnitTest testMobileArm64DebugUnitTest
 ./gradlew assembleTvArm64Debug assembleMobileArm64Debug
-# JUnit 4：clan 路径、直播解析、搜索取消和选站、下载传输与本地清单
-bash ./gradlew testTvArm64DebugUnitTest testMobileArm64DebugUnitTest
+./gradlew :app:assembleRelease # 四包用 apksigner 核对 v1/v2/v3 及证书一致
 
-# 若环境变量 JAVA_HOME 未指向 JDK 17，可显式指定 JBR 17 运行：
-# <JDK17_HOME>/bin/java -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain assembleTvArm64Debug assembleMobileArm64Debug -Dorg.gradle.java.home=<JDK17_HOME>
-
-# 2. 编译产物路径：
-# - TV 横屏版：app/build/outputs/apk/tvArm64/debug/TVBox_debug-tv-arm64.apk
-# - 手机竖屏版：app/build/outputs/apk/mobileArm64/debug/TVBox_debug-mobile-arm64.apk
+# 产物：app/build/outputs/apk/<渠道与ABI>/<构建类型>/TVBox_<构建类型>-<渠道>-<ABI>.apk
 
 # 3. ADB 安装与启动（手机版 / TV 版）
 adb install -r -t app/build/outputs/apk/mobileArm64/debug/TVBox_debug-mobile-arm64.apk
@@ -69,6 +64,8 @@ adb shell am start -n com.quick.tvbox/com.quick.tvbox.MainActivity
   1. **严禁删除或重命名** `app/src/main/java/com/github/catvod/crawler/Spider.java` 与 `SpiderDebug.java`（仅此 2 个宿主二进制 ABI 桥接类）。
   2. `JarLoader.java` 加载 `csp.jar` 时**必须直接加载只读原文件（`jarFile.setReadOnly()`）**，严禁经过 `DexPackageRemapper` 改写字节码，统一由 `JarLoader.ExternalSpiderBridge` 零开销桥接至内部 `com.quick.tvbox.catvod.crawler.Spider`。
   3. `DexPackageRemapper.java` **仅用于 `JsLoader.java`** 动态重映射外部 `jsapi.jar` 中的 `com.whl.quickjs.*` 引用至 `com.quick.tvbox.quickjs.*`。
+  4. `app/proguard-rules.pro` 保留双 CatVod 契约、QuickJS、`util.js`、`@Function`/`@ContextSetter`/`@JSMethod`、`cache` 与 `data` 下 Room 数据库及实现。发版查两端 mapping。
+  5. 设置清理仅用 `FileUtils.cleanTemporaryCache`（IO），跳过 `catvod_csp`、`catvod_jsapi`、`offline_downloads` 和链接，不碰 filesDir 主/子 JAR。活跃缓存走各自清理 API。
 
 ### 红线 2：`:quickjs` 必须锁定 `2021-03-27` (`BC_VERSION = 1`) 且满足 64 位与 16 KB 页对齐
 - 内置 `app/src/main/assets/js/lib/*.js` 及在线 `//DRPY`、`//bb` 站点均使用 QuickJS `2021-03-27` 预编译字节码（头版本号 `BC_VERSION = 1`，未开启 `CONFIG_BIGNUM`）。**严禁升级 `:quickjs` C 引擎至高版本 `BC_VERSION` 或开启 `CONFIG_BIGNUM`**，否则所有预编译 JS 爬虫将解析失败或触发 `SIGSEGV`。
@@ -132,8 +129,11 @@ adb shell am start -n com.quick.tvbox/com.quick.tvbox.MainActivity
         │   │   ├── PlayUrlResolver.kt    # 统一播放地址解析管线（P2P / 迅雷磁力 / Spider playerContent / 4类 ParseBean / 无头 WebView 嗅探 / M3U8 去广告 / 代理端口自适应映射）
         │   │   └── PlaybackService.kt    # Media3 MediaSessionService 后台音频播放服务
         │   ├── compose/
-        │   │   ├── ComposeVideoPlayer.kt # 视频渲染视图 (SurfaceView/TextureView)、触屏亮度/音量/进度/倍速手势、外挂字幕与异步弹幕层
-        │   │   └── VodPlayerOsd.kt       # 全屏点播播控栏 OSD 及选集/解析/音轨/字幕/弹幕/片头尾/外部播放器弹窗
+        │   │   ├── ComposeVideoPlayer.kt # 视频渲染、手势、字幕与弹幕
+        │   │   ├── VodPlayerControls.kt  # 小窗/全屏共用主控、进度、选集及倍速入口、TV 焦点
+        │   │   ├── EpisodeSelector.kt    # 横滑/选集墙/面板共用分组，按浏览线路与原下标标记已缓存
+        │   │   ├── VodTransport.kt / VodSeek.kt # 按媒体代次隔离；左退右进，短按跳转、长按变速，松开复原
+        │   │   └── VodPlayerOsd.kt       # 全屏选集/解析/音轨/字幕/弹幕/片头尾/外部播放
         │   ├── danmu/Parser.java         # B 站 XML 弹幕解析器（由 IO 协程拉取后解析）
         │   └── exo/MyHlsExtractorFactory.java # 兼容伪装 PNG/BMP 头非标 TS 切片的自定义 HLS 提取器
         ├── server/
@@ -147,7 +147,7 @@ adb shell am start -n com.quick.tvbox/com.quick.tvbox.MainActivity
         │   └── drive/                    # 本地存储、WebDAV、Alist v2/v3 网盘目录浏览 ViewModel
         └── ui/compose/
             ├── theme/TvBoxTheme.kt       # 7 套动态主题配色、壁纸遮罩、LocalIsMobile 提供者、TV 等比密度 / Mobile 原生密度引擎
-            ├── components/TvBoxComponents.kt # 极光/腾讯风格原子组件：TvFocusableSurface(zIndex置顶缩放)、TvActionButton(含isPrimaryHero)、TvChannelTab(大字下划线频道Tab)、TvAuroraFeatureTile(金刚区磁贴)、TvFilterChip、MediaPosterCard(左对齐+琥珀金评分/更新双角标)、TvAdaptiveDialog(防溢出弹窗)、QrCodeImage
+            ├── components/TvBoxComponents.kt # TvFocusableSurface、TvActionButton、TvChannelTab、TvFilterChip、MediaPosterCard、TvAdaptiveDialog（居中/选集侧栏或底栏）、QrCodeImage
             ├── dialogs/ComposeFileChooserDialog.kt # 纯 Compose 本地文件/目录选择器，IO 异步列目录
             ├── dialogs/SourceDialogs.kt # 双端地址输入、系统文档/本地目录选择、扫码、点播历史及加载反馈
             ├── image/TvBoxCoilLoader.kt  # 支持 DoH、@Referer/@Headers 防盗链、Base64 图片与 RGB_565 限流的 Coil 3 加载器
@@ -155,14 +155,14 @@ adb shell am start -n com.quick.tvbox/com.quick.tvbox.MainActivity
             │   ├── AppRoutes.kt          # 路由及 NavSessionStore（VodInfo、直链参数、详情预热标题海报）
             │   └── AppNavHost.kt         # 全局导航宿主 + 手机版状态栏安全区 & 底部 5-Tab 导航栏（首页/搜索/直播/缓存/我的）
             └── screens/                  # 全量 Compose 业务页面
-                ├── HomeScreen.kt         # 首页（订阅/站点变化后 getSort、共用站点选择器；TV 5列海报；手机3列与推荐/热播/最近观看切换）
-                ├── DetailScreen.kt       # 详情页（小窗无缝切全屏、14s 超时看门狗与快速换源、极光标签胶囊、自适应 8列/4列/2列选集方格、批量离线缓存入口）
-                ├── VodPlayScreen.kt      # 独立全屏点播页及与小窗共用的 VodPlaybackSession
+                ├── HomeScreen.kt         # 手机横滑精选/TV 焦点片单、续看、推荐/热播/历史及 3/5 列海报
+                ├── DetailScreen.kt       # 小窗/全屏、14s 超时与换源、横滑/选集墙、批量缓存
+                ├── VodPlayScreen.kt      # 独立全屏与小窗共用 VodPlaybackSession / EpisodeRequest
                 ├── LivePlayScreen.kt     # 电视直播页（自动横屏沉浸、三栏分组/频道/EPG 抽屉、遥控器上下换台与数字键选台）
-                ├── SearchScreen.kt       # 全网聚合搜索页（TV 左标准 6×6 首字母即输即搜键盘+右4列结果；手机软键盘+3列结果）
+                ├── SearchScreen.kt       # 历史与热播词、聚搜（TV 6×6 键盘+4列结果；手机3列）
                 ├── FastSearchScreen.kt   # 按站点分栏快速聚搜页
                 ├── DownloadScreen.kt     # 离线缓存管理中心（按剧集聚合断网连播 + 实时下载队列）与 EpisodeBatchDownloadDialog 选集批量缓存弹窗
-                ├── MobileMineScreen.kt   # 手机版「我的」个人中心（站点概览、横向最近观看续播、收藏/缓存/网盘/推送/设置入口）
+                ├── MobileMineScreen.kt   # 我的：历史/收藏/缓存、续看、订阅/网盘/推送/设置
                 ├── DriveScreen.kt        # 本地/WebDAV/Alist 媒体库浏览与同名外挂字幕自动挂载连播页
                 ├── ToolsScreens.kt       # HistoryScreen(观看历史)、CollectScreen(我的收藏)、PushScreen(直链磁力播放与远控二维码)、AppsScreen(本机应用)
                 └── SettingScreen.kt      # 全局设置中心（数据源/播放解码/界面个性化/网络DoH代理/本地备份恢复）
@@ -178,14 +178,15 @@ adb shell am start -n com.quick.tvbox/com.quick.tvbox.MainActivity
    分类翻页只在成功后推进，18 秒超时或失败保留列表并重试原页。`TxtSubscribe` 仅接受有效 TXT/M3U 频道，拒绝 HLS 媒体/变体清单。独立直播可绕过点播启动，直播空态直达设置。
 2. **搜索、详情与会话隔离**：
    普通、快速和详情换源共用 `searchSites`，5 并发、单站 12 秒、含排队 30 秒。只取消本批请求，禁止全局 `stopAll`。按配置、关键词、勾选站点及请求序号隔离；显式全不选不等于未设置。`getDetail` 用独立 LiveData 兼作请求标记；爬虫单次 12 秒、快速失败重试一次；3 秒提示换源、14 秒 UI 超时，切换和退出时撤销旧请求，读 Room 后复核代次。
-   共享引擎按页面绑定所有者，进度仅归已装入、READY 且已初次定位的媒体；每 3 秒及暂停、切换、离页时串行 IO，离线按路径，片尾与播完只处理一次。离线解析不写播放代理或停 P2P；队列串行调度，删除整剧只处理确认快照内的已完成项，目标缺失不可误播首集。
+   点播先在 IO 按 `buildTaskId(站点,影片,线路,原下标)` 查 Room，核验完成态、文件及 HLS 分片/KEY/MAP。命中直接内播 `file://`，沿用在线进度，不动代理；缺失或异常回退原解析。切集/离页撤销旧查询并核对所有者与代次。
+   进度只归已装入、READY 且已定位的媒体；每 3 秒及暂停、切换、离页时串行 IO。下载页按路径续播；片尾与播完只处理一次。下载解析不写播放代理或停 P2P；队列串行调度，删剧仅删确认快照内的已完成项，目标缺失不可误播首集。
    备份与恢复均在 IO 执行，先校验私有副本再事务导入，禁止外部数据库覆盖本机库。恢复成功重建任务栈而非杀进程；`MainActivity` 按实例标记保护新页面播放器及远控服务。
 3. **手机竖屏与全屏视频动态旋转约定**：
    凡是进入全屏视频态（`VodPlayScreen`、`LivePlayScreen`、`DetailScreen` 的 `isFullscreen == true`），必须通过 `DisposableEffect` / `LaunchedEffect` 调用 `MainActivity.setLandscapeFullscreen(activity, true)`，并在退出/销毁时调用 `setLandscapeFullscreen(activity, false)` 恢复手机竖屏与系统状态栏。
 4. **双模 UI 交互编写规范**：
    - 所有可点击元素优先使用 `TvFocusableSurface`、`TvActionButton`、`TvChannelTab`、`TvFilterChip` 或 `MediaPosterCard`，确保 TV 端遥控器方向键（D-Pad）焦点可见、GPU 缩放流畅不重排，同时手机触屏点击无焦点粘滞。
    - 新增弹窗一律使用 `TvAdaptiveDialog`，其内部已自动根据屏幕宽高做防溢出钳制（兼容手机 360dp 窄竖屏与 TV 宽屏）。
-   - 分支布局统一读取 `val isMobile = LocalIsMobile.current`：TV 端遵循 **云视听极光** 大屏审美（留白充足、主次胶囊、左对齐片名、8/4 列选集），手机端遵循 **腾讯视频 App** 竖屏单手触控习惯（3 列海报、顶部粘性 16:9 播放窗、4/2 列选集）。
+   - 分支布局统一读取 `LocalIsMobile.current`：TV 参考云视听极光（遥控焦点、8/4 列选集墙），手机参考腾讯视频（3 列海报、固定 16:9 小窗、横滑选集）。播放器选集竖屏在底部，横屏在右侧。
 
 ---
 

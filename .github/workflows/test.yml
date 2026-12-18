@@ -11,21 +11,30 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
-        with:
-          fetch-depth: 0
-      - name: Build With Gradle
+      - uses: actions/checkout@v4
+      - name: Configure release signing
+        env:
+          TVBOX_KEYSTORE_BASE64: ${{ secrets.TVBOX_KEYSTORE_BASE64 }}
+          TVBOX_RELEASE_PROPERTIES: ${{ secrets.TVBOX_RELEASE_PROPERTIES }}
         run: |
-          chmod +x gradlew
-          ./gradlew assemblerelease --build-cache --parallel --daemon --warning-mode all
-      - name: Prepare App
+          umask 077
+          : "${TVBOX_KEYSTORE_BASE64:?Missing TVBOX_KEYSTORE_BASE64}" "${TVBOX_RELEASE_PROPERTIES:?Missing TVBOX_RELEASE_PROPERTIES}"
+          printf '%s' "$TVBOX_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.p12"
+          printf '%s\n' "$TVBOX_RELEASE_PROPERTIES" > "$RUNNER_TEMP/release.properties"
+      - name: Build signed TV and mobile APKs
+        env:
+          TVBOX_SIGNING_PROPERTIES: ${{ runner.temp }}/release.properties
+        run: ./gradlew :app:assembleRelease --build-cache --warning-mode all
+      - name: Verify all four APKs before upload
         run: |
-          mkdir -p ${{ github.workspace }}/apk/
-          for file in `find ~ -name "*.apk" -print`; do
-            mv "$file" ${{ github.workspace }}/apk/
+          apks=(app/build/outputs/apk/{tv,mobile}{Arm64,Armeabi}/release/TVBox_release-*.apk)
+          test "${#apks[@]}" -eq 4
+          for apk in "${apks[@]}"; do
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --min-sdk-version 23 "$apk"
           done
       - name: Upload App To Artifact
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
-          name: com.github.tvbox.osc
-          path: ${{ github.workspace }}/apk/*
+          name: TVBox-release
+          path: app/build/outputs/apk/*/release/TVBox_release-*.apk
+          if-no-files-found: error

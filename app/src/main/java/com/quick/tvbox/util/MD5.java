@@ -103,7 +103,7 @@ public class MD5 {
      * MD5加码 生成32位md5码
      */
     public static String string2MD5(String inStr) {
-        if (TextUtils.isEmpty(inStr)) {
+        if (inStr == null || inStr.isEmpty()) {
             Log.e("MD5", "参数strSource不能为空");
             return null;
         }

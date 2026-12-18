@@ -44,8 +44,9 @@ flowchart TD
         SUB --> LOADER["SubscriptionLoader：网络、系统文档、clan 目录"]
         LOADER --> CONFIG["ApiConfig：解析候选配置、加载主 JAR、激活"]
         CONFIG --> S1
-        NAV --> S1["HomeScreen (TV 5列 / Mobile 紧凑顶栏+3列) / SearchScreen / FastSearchScreen"]
-        NAV --> S2["DetailScreen (Mobile 顶部16:9粘性小窗+选集流+批量缓存弹窗 / TV 左右分栏) / VodPlayScreen"]
+        NAV --> S1["HomeScreen (主推荐、续看、TV 5列 / Mobile 3列) / SearchScreen / FastSearchScreen"]
+        NAV --> S2["DetailScreen (手机固定小窗+横滑选集 / TV 左右分栏+选集墙) / VodPlayScreen"]
+        S2 --> PICKER["EpisodeSelector：小窗与全屏共享选集面板"]
         NAV --> S3["LivePlayScreen (自动横屏沉浸 + 三栏分组/频道/EPG + 数字键选台)"]
         NAV --> S4["DownloadScreen (按剧集归档离线连播 + 实时下载队列) / MobileMineScreen (手机端个人中心)"]
         NAV --> S5["DriveScreen / HistoryScreen / CollectScreen / PushScreen / AppsScreen / SettingScreen"]
@@ -66,7 +67,13 @@ flowchart TD
     S1 --> SEARCH
     S2 --> SEARCH
     S5 --> BACKUP --> DB
-    S2 --> SESSION["VodPlaybackSession：播放所有权、选集和解析生命周期"] --> EXO
+    S2 --> SESSION["VodPlaybackSession：播放所有权、选集和解析生命周期"]
+    DB -->|按站点和影片观察任务| PICKER
+    SESSION --> CHECK["EpisodeRequest：IO 查任务并验证本地文件"]
+    CHECK --> DB
+    CHECK -->|命中 file://，沿用在线进度| EXO
+    CHECK -->|无效或缺失| RESOLVER
+    RESOLVER --> EXO
     S3 --> EXO
     UI --> DLM
     UI --> RESOLVER
@@ -94,7 +101,7 @@ com.quick.tvbox
 ├── download/                     # 离线调度、传输校验与前台服务 (OfflineDownloadManager, DownloadTransfer, DownloadForegroundService)
 ├── event/                        # 协程事件总线 (AppEventBus, RefreshEvent, ServerEvent)
 ├── player/
-│   ├── compose/                  # 纯 Compose 双模视频渲染器、外挂/内嵌字幕层、弹幕层与全屏播控器 (ComposeVideoPlayer, VodPlayerOsd)
+│   ├── compose/                  # ComposeVideoPlayer 渲染、字幕与弹幕；VodPlayerControls 播控，EpisodeSelector 选集，VodPlayerOsd 全屏功能
 │   ├── danmu/                    # B 站 XML 弹幕解析器 (Parser)
 │   ├── engine/                   # 纯 Media3 核心引擎 (ExoPlayerEngine, MediaCacheManager, PlayUrlResolver, PlaybackService)
 │   ├── exo/                      # 自定义非标伪装 TS 容错 HLS 提取器与音轨命名 (MyHlsExtractorFactory, ExoTrackNameProvider)
@@ -123,7 +130,8 @@ com.quick.tvbox
    - **Mobile 手机版 (`mobile`)**：包名 `com.quick.tvbox.mobile`（`FileProvider` 动态绑定 `${applicationId}.fileprovider`，与 TV 版同机共存零冲突），默认 `portrait` 竖屏并保留原生系统状态栏与标准触控密度。
 2. **动态横竖屏无缝切换（`MainActivity.setLandscapeFullscreen`）**：
    - 在手机竖屏版中，浏览首页、搜索、缓存、我的及详情页小窗时保持**竖屏 + 顶部状态栏安全区**；
-   - 当用户在 `DetailScreen` 点击小窗展开全屏、进入 `VodPlayScreen` 或点击底部「直播」Tab 进入 `LivePlayScreen` 时，自动切换为 `SCREEN_ORIENTATION_SENSOR_LANDSCAPE` 并隐藏系统状态栏/导航栏进入沉浸式横屏全屏；按返回键退出全屏时自动恢复竖屏！
+   - 当用户在 `DetailScreen` 选择小窗全屏按钮、进入 `VodPlayScreen` 或点击底部「直播」Tab 进入 `LivePlayScreen` 时，请求 `SCREEN_ORIENTATION_SENSOR_LANDSCAPE` 并隐藏系统栏；退出全屏时恢复竖屏。小窗单击画面仅切换控制器显隐。
+3. **APK 签名**：四个 Release 变体共用 `signingConfigs.release`，同时启用 v1（Android 6.0）、v2、v3。配置来自仓库外的 `~/.android/tvbox-signing/release.properties`，可用 `TVBOX_SIGNING_PROPERTIES` 指定路径。未配置时阻止 Release 打包，不自动生成密钥，也不回退 Debug 证书。Debug 和 Release 同渠道包名相同、证书不同，不能直接覆盖。发版应核对四个包的证书指纹，并与上一发布版对比。
 
 ### 4.2 全格式离线缓存下载引擎（`OfflineDownloadManager`）
 1. **无头复用解析嗅探管线**：下载任务启动时后台调用 `PlayUrlResolver` 完成 Spider `playerContent`、VIP `ParseBean` 或无头 WebView 嗅探，获取真实流地址与防盗链请求头（`User-Agent`、`Referer`、`Cookie`）；若断点续传时遇到防盗链 Token 过期（HTTP `401`/`403`/`410`），引擎自动重新解析刷新直链并无缝续传。
@@ -133,10 +141,12 @@ com.quick.tvbox
 3. **前台通知服务与断网零缓冲连播**：
    - 活跃下载期间自动拉起 `DownloadForegroundService`（`dataSync` 类型），通知栏实时展示下载任务数、总进度与实时网速，点击通知直达「离线缓存」页。
    - `DownloadScreen` 按点选任务 ID 定位，本地文件或所选 HLS 的分片/密钥缺失时提示重新下载，不回退到首集。删剧须确认，只删弹窗快照内仍未变化的已完成任务，不清空下载队列。
+4. **临时缓存与持久数据分开清理**：设置页在 IO 调用 `FileUtils.cleanTemporaryCache`，只遍历 `cacheDir` 和可用的 `externalCacheDir` 的子项，保留根目录、`catvod_csp`、`catvod_jsapi`、`offline_downloads`，不跟随符号链接。不遍历 `filesDir` 或 `externalFilesDir`，因此不会移除主/子 JAR 或下载文件。活跃 Coil 内存/磁盘缓存、OkHttp DoH 缓存和 Media3 `SimpleCache` 分别通过 `clear`、`evictAll`、`removeResource` 清理，不递归删除在用的索引。恢复出厂设置是独立操作。
 
 ### 4.3 QuickJS `2021-03-27` 字节码对齐与加密 `csp.jar` 二进制 ABI 桥接
 1. **QuickJS 原生引擎（`BC_VERSION = 1` + 16 KB 对齐）**：`:quickjs` 模块内置官方 QuickJS `2021-03-27` C 源码，100% 兼容存量预编译字节码库与在线 `//DRPY`、`//bb` 爬虫，开启 `-Wl,-z,max-page-size=16384` 编译输出 `libquickjs-android-wrapper.so`。
-2. **原生加密 `csp.jar`（`DexNative` JNI）兼容**：保留仅含 2 个类的宿主二进制 ABI 桥接层 `com.github.catvod.crawler.Spider` 与 `SpiderDebug`，`JarLoader` 直接以原始字节码加载 `csp.jar` 并通过 `ExternalSpiderBridge` 桥接，确保含 C++ `FindClass("com/github/catvod/spider/DexNative")` + `InMemoryDexClassLoader` 壳保护的第三方爬虫 100% 稳定运行。
+2. **原生加密 `csp.jar`（`DexNative` JNI）兼容**：保留宿主二进制 ABI 桥接层 `com.github.catvod.crawler.Spider` 与 `SpiderDebug`。`JarLoader` 只读加载原始 JAR，经 `ExternalSpiderBridge` 桥接，避免破坏原生 `FindClass("com/github/catvod/spider/DexNative")` 及 `InMemoryDexClassLoader` 的类名约定。只有 `jsapi.jar` 使用重映射器。
+3. **Release 验证**：`app/proguard-rules.pro` 保留上述桥接层、内部 `catvod`、`quickjs`、`util.js` 和运行时注解。`JSObject` 反射查找的是 `@Function`、`@ContextSetter`，另兼容 `@JSMethod`。`cache` 下的 Room 实体、DAO、生成实现及 `data` 下的 `RoomDatabase` 子类保留原名和成员。两端 `assemble…Release` 后检查 `app/build/outputs/mapping/<变体>/` 的 `configuration.txt`、`mapping.txt` 和 `seeds.txt`；构建成功不能代替脚本运行验证或正式签名。
 
 ### 4.4 订阅切换与本地文件
 1. 首页、设置、手机「我的」共享导航宿主的 `SubscriptionViewModel`。手输、历史、推送和本地文件直接发起请求；后一次取消前一次。`SubscriptionLoader` 在 IO 线程读取、解密并创建独立的 `ApiConfig` 候选，按需校验、加载主 JAR。手动加载失败或取消不提交候选，保留已生效地址和历史。启动时网络不可用可回退到该地址的配置缓存；混合订阅启动时主 JAR 失败会提示降级。
@@ -147,12 +157,18 @@ com.quick.tvbox
 4. `TxtSubscribe` 区分 IPTV 列表与 HLS 媒体/多码率索引，跳过注释和空行，按分组和频道名聚合去重。设置页只保存有有效频道的地址；留空恢复内置直播。独立直播订阅可直接开机进入，不等待点播；失败可直达配置弹窗。TV 搜索与设置位置分别生效，手机推荐支持网格或横排。
 5. 分类翻页和筛选按请求保留参数快照，成功才推进页码。失败或 18 秒超时保留已加载内容，手动重试原页；JSON 缺 `list` 视为失败，`list: []` 表示空页。推荐来源 `HOME_REC`（0 豆瓣、1 站点、2 最近观看）与历史条数 `HOME_NUM` 分开。广告规则在配置激活时一次替换，不修改下载中的遍历对象。
 
+首页用同一纵向网格承载主推荐、续看、功能入口与海报。主推荐复用已加载的站点或热播列表，手机手动横滑，TV 右侧片单获焦时更新左侧推荐，确认才进详情。续看与最近观看复用 Room 历史，删除模式只作用于历史条目。搜索页仅从现有 `home_hot` 缓存提取热播片名。TV 方向键经过搜索框不会打开输入法，确认后才用 `TvAdaptiveDialog` 输入片名。
+
 ### 4.5 搜索、详情与播放会话
 1. 普通和快速搜索按导航条目缓存最近一次结果，配置实例、关键词、重试序号、搜源选择都必须匹配；返回只补搜未完成站点。`SearchHelper` 按订阅地址区分未配置与显式全不选。两页和详情换源共用 `searchSites`，最多并发 5 站，单站 12 秒、含排队 30 秒；取消仅作用于自己的 Call/Future，不用全局事件投递搜索结果。不响应中断的外部爬虫仍可能占用工作线程。
 2. `getDetail` 每次返回独立 LiveData 并将其用作网络请求标记，HTTP 解析和推送重定向在工作线程执行。3 秒提供重试/换源，14 秒超时；取消或超时移除观察者并取消对应任务。异步读完 Room 后再次核对请求代次，保留站点返回的重定向和原影片 ID。
 3. 小窗与独立播放共用 `VodPlayScreen.kt` 内的 `VodPlaybackSession`，共享引擎仅响应当前页面的回调。`PlayUrlResolver` 按请求清理嗅探和异步响应。仅为已装入、READY 并完成首次定位的媒体写进度，每 3 秒及暂停、切换、离页时采样，Room 串行 IO。在线键兼容旧版本，离线列表按编码后的路径区分。跳片尾与正常结束共用一次完成逻辑，清进度后再连播。
+   - `playEpisode` 固定站点、影片、线路、原始下标及原 URL。有效站点和影片才以 `OfflineDownloadManager.buildTaskId` 在 IO 调用 `downloadTaskDao.getById`。复核四个字段、完成态与可读文件；直链核对已知长度，HLS 检查首尾标记、KEY、MAP、分片数量与分片总字节数。标记仅表示 Room 已完成，不在组合时扫描磁盘。
+   - 命中由内置引擎直接播放 `file://`，不进入在线解析、不操作 P2P/代理，保持该集的在线进度与字幕键。未命中、文件异常或查询失败走原解析；校验后才发生的本地播放错误在内核重试失败后可回退在线一次。切集、切直链、停止、退出与换所有者取消旧查询，返回前复核所有者和媒体代次。
+4. `VodPlayerControls` 统一小窗和全屏的进度、按钮和遥控器交互。`VodTransport` 按 `mediaGeneration` 隔离延迟回调，媒体装载、停止或内核重试使旧操作失效。播放中长按快进临时改变 Media3 速度；快退或暂停时用 `VodSeek.kt` 的单调时钟累计位移，限频定位预览，缓冲中仅更新游标，松开定位并恢复原播放状态。不支持定位的媒体禁用跳转。`PLAY_HOLD_SPEED` 和 `PLAY_TIME_STEP` 分别记录长按速度和点按秒数，不覆盖正常播放速度。
+5. `EpisodeSelector` 同时渲染详情横滑条、TV 选集墙和 `TvAdaptiveDialog` 的播放面板（竖屏底部、横屏右侧）。面板定位到当前集及其所在组，TV 初始焦点落在当前集。浏览线路与实际 `playFlag` 分离，只有选定剧集才切流；20 集一组，倒序仅改变展示与连播方向，不重排 `seriesMap`，仍用原始全局下标写历史与解析。
 
 ### 4.6 本地备份及验证
 `LocalBackup` 用独立 Room 快照保存历史、收藏、网盘和搜索记录，以及 Hawk 配置、可选壁纸。新存档含 SHA-256 清单，兼容旧版 v1–4 数据库。只恢复可信存档；摘要不提供来源认证，换机或重装后密钥不同可能无法解密。先校验私有副本，再在原 Room 实例内事务导入，配置或壁纸失败时尝试回滚；不覆盖本机 `cache`、`vod_download` 或媒体文件。恢复前须暂停下载。成功后重建任务栈并重新加载配置，不强杀应用进程。文件和 SQLite 不构成跨介质原子事务。
 
-纯 JVM 回归：`bash ./gradlew testTvArm64DebugUnitTest testMobileArm64DebugUnitTest`。覆盖 clan 本地与局域网地址、路径编码、嵌套资源、频道列表、续传及 HLS 文件、搜索并发取消和搜源选择。播放、系统文档授权、备份恢复与页面焦点需另做设备验证。
+纯 JVM 回归：`./gradlew testTvArm64DebugUnitTest testMobileArm64DebugUnitTest`。覆盖 clan 地址与编码、嵌套资源、频道列表、续传及 HLS 文件、搜索取消与选站、选集分组与倒序、变速定位及时间边界。`FileUtilsTest` 验证清理边界和活跃缓存，`EpisodeRequestTest` 验证本地优先、进度键、异常回退、过期结果与线路标记。播放手势、系统文档授权、备份恢复与页面焦点需另做设备验证。

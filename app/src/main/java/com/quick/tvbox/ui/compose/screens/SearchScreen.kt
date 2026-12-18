@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -26,15 +27,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +55,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -123,6 +127,7 @@ fun SearchScreen(
     var isPosterView by remember { mutableStateOf(Hawk.get(HawkConfig.SEARCH_VIEW, 1) == 1) }
     var showQrDialog by remember { mutableStateOf(false) }
     var showSourcesDialog by remember { mutableStateOf(false) }
+    var editingTitle by remember { mutableStateOf(false) }
 
     val session = remember(config, activeSearchedWord, requestId) {
         vm.session(config, activeSearchedWord, quick = false, requestId = requestId)
@@ -139,7 +144,8 @@ fun SearchScreen(
             val hotJson = Hawk.get("home_hot", "")
             if (hotJson.isNotEmpty()) {
                 val arr = Gson().fromJson(hotJson, JsonObject::class.java)?.getAsJsonArray("data")
-                arr?.mapNotNull { it.asJsonObject.get("title")?.asString }?.take(15).orEmpty()
+                arr?.mapNotNull { it.asJsonObject.get("title")?.asString?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.take(15).orEmpty()
             } else emptyList()
         } catch (_: Throwable) {
             emptyList()
@@ -160,6 +166,7 @@ fun SearchScreen(
     fun triggerSearch(word: String) {
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
+        editingTitle = false
         keyboardController?.hide()
         updateInput(trimmed)
         activeSearchedWord = trimmed
@@ -204,12 +211,22 @@ fun SearchScreen(
     }
 
     @Composable
-    fun SearchResultsBody(posterColumns: Int) {
+    fun SearchResultsBody() {
         if (activeSearchedWord.isEmpty()) {
             LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                if (searchHistories.isEmpty() && hotWords.isEmpty()) {
+                    item {
+                        Text(
+                            if (isMobile) "输入片名，搜索已选站点" else "输入片名首字母，或用手机扫码输入",
+                            color = Color(0xAAFFFFFF), fontSize = 15.sp,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
+                    }
+                }
                 if (searchHistories.isNotEmpty()) {
                     item {
                         Row(
@@ -217,7 +234,7 @@ fun SearchScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("历史搜索", color = Color(0xCCFFFFFF), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("搜索历史", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                             TvActionButton(
                                 text = "清空",
                                 icon = Icons.Default.DeleteSweep,
@@ -233,12 +250,14 @@ fun SearchScreen(
                     item {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(vertical = 4.dp, horizontal = 3.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             items(searchHistories.take(15), key = { it.id }) { h ->
                                 TvFilterChip(
                                     text = h.searchKeyWords ?: "",
                                     selected = false,
+                                    modifier = Modifier.widthIn(max = if (isMobile) 180.dp else 220.dp),
                                     onClick = { triggerSearch(h.searchKeyWords ?: "") }
                                 )
                             }
@@ -248,25 +267,29 @@ fun SearchScreen(
 
                 if (hotWords.isNotEmpty()) {
                     item {
-                        Text("豆瓣热搜榜", color = Color(0xCCFFFFFF), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = if (searchHistories.isEmpty()) 4.dp else 12.dp, bottom = 4.dp)
+                        ) {
+                            Icon(Icons.Default.LocalFireDepartment, null, tint = Color(0xFFFF805A), modifier = Modifier.size(21.dp))
+                            Text("热搜榜", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text("豆瓣热播", color = Color(0x99FFFFFF), fontSize = 12.sp)
+                        }
                     }
                     val rowSize = if (isMobile) 2 else 3
-                    items(hotWords.chunked(rowSize)) { rowWords ->
+                    items((hotWords.size + rowSize - 1) / rowSize) { row ->
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            rowWords.forEach { w ->
-                                TvActionButton(
-                                    text = w,
-                                    compact = isMobile,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { triggerSearch(w) }
-                                )
-                            }
-                            if (rowWords.size < rowSize) {
-                                repeat(rowSize - rowWords.size) {
+                            repeat(rowSize) { col ->
+                                val index = row * rowSize + col
+                                val title = hotWords.getOrNull(index)
+                                if (title == null) {
                                     Spacer(modifier = Modifier.weight(1f))
+                                } else {
+                                    RankedSearchTitle(index + 1, title, Modifier.weight(1f)) { triggerSearch(title) }
                                 }
                             }
                         }
@@ -289,7 +312,7 @@ fun SearchScreen(
         } else if (isPosterView) {
             val spacing = if (isMobile) 10.dp else 12.dp
             LazyVerticalGrid(
-                columns = GridCells.Fixed(posterColumns),
+                columns = GridCells.Fixed(if (isMobile) 3 else 4),
                 horizontalArrangement = Arrangement.spacedBy(spacing),
                 verticalArrangement = Arrangement.spacedBy(spacing),
                 contentPadding = PaddingValues(bottom = 16.dp),
@@ -327,27 +350,66 @@ fun SearchScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = "[$sName]  ${vod.name}",
+                                text = vod.name.orEmpty(),
                                 color = Color.White,
-                                fontSize = 14.sp,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                overflow = TextOverflow.Ellipsis
                             )
-                            if (!vod.note.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(vod.note, color = Color(0xBBFFFFFF), fontSize = 12.sp)
-                            }
+                            Text(
+                                text = listOfNotNull(sName, vod.note).filter { it.isNotBlank() }.joinToString(" · "),
+                                color = Color(0xBBFFFFFF), fontSize = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+
+    @Composable
+    fun SearchResultsPanel(modifier: Modifier) {
+        Column(modifier) {
+            if (activeSearchedWord.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                ) {
+                    if (pendingSiteCount > 0) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (isMobile) "${searchResults.size} 条结果" else "${searchResults.size} 条结果 · $activeSearchedWord",
+                            color = Color.White, fontSize = if (isMobile) 14.sp else 17.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        if (pendingSiteCount > 0) {
+                            Text("还在搜索 $pendingSiteCount 个站点", color = Color(0xAAFFFFFF),
+                                fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    TvActionButton(
+                        text = "按站分栏", compact = true,
+                        onClick = { onNavigateFastSearch(activeSearchedWord) }
+                    )
+                    TvActionButton(
+                        text = if (isPosterView) "列表" else "海报",
+                        icon = if (isPosterView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                        compact = true,
+                        onClick = {
+                            isPosterView = !isPosterView
+                            Hawk.put(HawkConfig.SEARCH_VIEW, if (isPosterView) 1 else 0)
+                        }
+                    )
+                }
+            }
+            SearchResultsBody()
         }
     }
 
@@ -364,18 +426,20 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (showBackButton) {
-                    TvActionButton(
-                        text = "返回",
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        compact = true,
-                        onClick = onBack
-                    )
+                    TvFocusableSurface(
+                        onClick = onBack, modifier = Modifier.size(40.dp),
+                        defaultBg = Color.Transparent, focusBorderWidth = 0.dp
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White,
+                            modifier = Modifier.align(Alignment.Center))
+                    }
                 }
                 OutlinedTextField(
                     value = query,
                     onValueChange = { updateInput(it) },
                     singleLine = true,
-                    placeholder = { Text("输入片名搜索全网...", fontSize = 13.sp) },
+                    shape = RoundedCornerShape(28.dp),
+                    placeholder = { Text("搜索片名", fontSize = 14.sp, maxLines = 1) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { triggerSearch(query) }),
                     trailingIcon = if (query.isNotEmpty()) {
@@ -384,7 +448,7 @@ fun SearchScreen(
                                 onClick = { updateInput("") },
                                 defaultBg = Color.Transparent,
                                 focusBorderWidth = 0.dp,
-                                contentPadding = PaddingValues(4.dp)
+                                contentPadding = PaddingValues(10.dp)
                             ) {
                                 Icon(Icons.Default.Clear, contentDescription = "清空", tint = Color(0xAAFFFFFF), modifier = Modifier.size(18.dp))
                             }
@@ -394,69 +458,23 @@ fun SearchScreen(
                 )
                 TvActionButton(
                     text = "搜索",
-                    icon = Icons.Default.Search,
-                    selected = true,
+                    isPrimaryHero = true,
                     compact = true,
                     onClick = { triggerSearch(query) }
                 )
                 TvActionButton(
-                    text = "源",
+                    text = "搜源",
                     icon = Icons.Default.Tune,
                     compact = true,
-                    onClick = { showSourcesDialog = true }
+                    onClick = {
+                        keyboardController?.hide()
+                        showSourcesDialog = true
+                    }
                 )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-
-            if (activeSearchedWord.isNotEmpty()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "共 ${searchResults.size} 条结果",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (pendingSiteCount > 0) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text("剩余$pendingSiteCount", color = Color(0x99FFFFFF), fontSize = 11.sp)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TvActionButton(
-                            text = "按站分栏",
-                            compact = true,
-                            onClick = { onNavigateFastSearch(activeSearchedWord) }
-                        )
-                        TvActionButton(
-                            text = if (isPosterView) "海报" else "列表",
-                            compact = true,
-                            onClick = {
-                                isPosterView = !isPosterView
-                                Hawk.put(HawkConfig.SEARCH_VIEW, if (isPosterView) 1 else 0)
-                            }
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-
-            Box(modifier = Modifier.weight(1f)) {
-                SearchResultsBody(posterColumns = 3)
-            }
+            SearchResultsPanel(Modifier.weight(1f))
         }
     } else {
         // ====== 电视横屏版（参考云视听极光 TV 搜索页：左标准 6×6 首字母键盘 + 即输即搜 + 右海报流） ======
@@ -519,15 +537,17 @@ fun SearchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { updateInput(it) },
-                        singleLine = true,
-                        placeholder = { Text("拼音首字母 / 片名", fontSize = 13.sp) },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { triggerSearch(query) }),
-                        modifier = Modifier.weight(1f)
-                    )
+                    // 导航经过这里不能激活系统输入法，否则会遮住自带的 6×6 键盘。
+                    TvFocusableSurface(
+                        onClick = { editingTitle = true },
+                        modifier = Modifier.weight(1f).height(42.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) { focused ->
+                        Text(query.ifBlank { "拼音首字母 / 片名" }, fontSize = 13.sp,
+                            color = if (focused || query.isNotEmpty()) Color.White else Color(0xBBFFFFFF),
+                            modifier = Modifier.align(Alignment.CenterStart), maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                    }
                     TvActionButton(
                         text = "搜索",
                         icon = Icons.Default.Search,
@@ -566,6 +586,7 @@ fun SearchScreen(
                 }
 
                 // 标准 6×6 A-Z + 0-9 大字首字母键盘（左上角第1格固定为 A）
+                val firstKey = remember { FocusRequester() }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(6),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -574,14 +595,21 @@ fun SearchScreen(
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    itemsIndexed(KEYBOARD_KEYS, key = { _, k -> k }) { _, keyLabel ->
+                    itemsIndexed(KEYBOARD_KEYS, key = { _, k -> k }) { index, keyLabel ->
+                        if (index == 0) {
+                            LaunchedEffect(Unit) {
+                                if (query.isEmpty()) firstKey.requestFocus()
+                            }
+                        }
                         TvFocusableSurface(
                             onClick = { updateInput(query + keyLabel, autoSearch = true) },
                             focusScale = 1.08f,
                             shape = RoundedCornerShape(8.dp),
                             defaultBg = Color(0x22FFFFFF),
                             contentPadding = PaddingValues(vertical = 9.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().then(
+                                if (index == 0) Modifier.focusRequester(firstKey) else Modifier
+                            )
                         ) { isFocused ->
                             Text(
                                 text = keyLabel,
@@ -595,68 +623,23 @@ fun SearchScreen(
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(4.dp)
-                                .height(18.dp)
-                                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
-                        )
-                        Text(
-                            text = if (activeSearchedWord.isEmpty()) "大家都在搜 · 热门影视"
-                            else "「$activeSearchedWord」共找到 ${searchResults.size} 部影视",
-                            color = Color.White,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (pendingSiteCount > 0) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text("正在检索其余 $pendingSiteCount 站...", color = Color(0xAAFFFFFF), fontSize = 12.sp)
-                        }
-                    }
+            SearchResultsPanel(Modifier.weight(1f).fillMaxHeight())
+        }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (activeSearchedWord.isNotEmpty()) {
-                            TvActionButton(
-                                text = "按站点分栏",
-                                compact = true,
-                                onClick = { onNavigateFastSearch(activeSearchedWord) }
-                            )
-                        }
-                        TvActionButton(
-                            text = if (isPosterView) "海报墙" else "文字列表",
-                            icon = if (isPosterView) Icons.Default.GridView else Icons.Default.ViewList,
-                            compact = true,
-                            onClick = {
-                                isPosterView = !isPosterView
-                                Hawk.put(HawkConfig.SEARCH_VIEW, if (isPosterView) 1 else 0)
-                            }
-                        )
-                    }
+        if (editingTitle) {
+            TvAdaptiveDialog("输入片名", onDismiss = { editingTitle = false }) {
+                val inputFocus = remember { FocusRequester() }
+                var draft by remember { mutableStateOf(query) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = draft, onValueChange = { draft = it }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { triggerSearch(draft) }),
+                        modifier = Modifier.weight(1f).focusRequester(inputFocus)
+                    )
+                    TvActionButton("搜索", onClick = { triggerSearch(draft) }, isPrimaryHero = true)
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Box(modifier = Modifier.weight(1f)) {
-                    SearchResultsBody(posterColumns = 4)
-                }
+                LaunchedEffect(Unit) { inputFocus.requestFocus() }
             }
         }
     }
@@ -694,6 +677,39 @@ fun SearchScreen(
 }
 
 @Composable
+private fun RankedSearchTitle(rank: Int, title: String, modifier: Modifier, onClick: () -> Unit) {
+    val isMobile = LocalIsMobile.current
+    TvFocusableSurface(
+        onClick = onClick,
+        modifier = modifier,
+        focusScale = 1.02f,
+        focusBorderWidth = if (isMobile) 0.dp else 2.dp,
+        defaultBg = if (isMobile) Color.Transparent else Color(0x14FFFFFF),
+        contentPadding = PaddingValues(horizontal = if (isMobile) 2.dp else 10.dp, vertical = 10.dp)
+    ) { focused ->
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            val foreground = if (focused) MaterialTheme.colorScheme.onPrimary else Color.White
+            Text(
+                text = rank.toString(),
+                color = if (focused) foreground else when (rank) {
+                    1 -> Color(0xFFFF6259)
+                    2 -> Color(0xFFFF9355)
+                    3 -> Color(0xFFFFCB61)
+                    else -> Color(0x99FFFFFF)
+                },
+                fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
+                modifier = Modifier.width(27.dp)
+            )
+            Text(
+                text = title, color = foreground, fontSize = if (isMobile) 14.sp else 15.sp,
+                fontWeight = if (rank <= 3 || focused) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun SearchSourcesCheckboxDialog(
     config: ApiConfig,
     onDismiss: (changed: Boolean) -> Unit
@@ -717,7 +733,8 @@ private fun SearchSourcesCheckboxDialog(
     }
 
     TvAdaptiveDialog(
-        title = "勾选参与搜索的数据源 (${checkedState.count { it.value }}/${allSearchable.size})",
+        title = "搜索站点 (${checkedState.count { it.value }}/${allSearchable.size})",
+        dismissLabel = "完成",
         width = 660.dp,
         onDismiss = { onDismiss(checkedState.any { (key, value) -> value != (key in initial) }) }
     ) {

@@ -63,6 +63,8 @@ import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
 import com.quick.tvbox.ui.compose.components.TvFilterChip
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.dialogs.ComposeFileChooserDialog
+import com.quick.tvbox.player.compose.HOLD_SPEEDS
+import com.quick.tvbox.player.compose.SEEK_STEPS
 import com.quick.tvbox.ui.compose.dialogs.UrlInputWithQrDialog
 import com.quick.tvbox.ui.compose.dialogs.sourceLabel
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
@@ -147,6 +149,7 @@ fun SettingScreen(
     var playRender by remember { mutableIntStateOf(Hawk.get(HawkConfig.PLAY_RENDER, 0)) }
     var playScale by remember { mutableIntStateOf(Hawk.get(HawkConfig.PLAY_SCALE, 0)) }
     var playTimeStep by remember { mutableIntStateOf(Hawk.get(HawkConfig.PLAY_TIME_STEP, 10)) }
+    var holdSpeed by remember { mutableIntStateOf(Hawk.get(HawkConfig.PLAY_HOLD_SPEED, 2)) }
     var showPreview by remember { mutableStateOf(Hawk.get(HawkConfig.SHOW_PREVIEW, true)) }
     var bgPlayType by remember { mutableIntStateOf(Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0)) }
     var videoPurify by remember { mutableStateOf(Hawk.get(HawkConfig.VIDEO_PURIFY, true)) }
@@ -334,14 +337,22 @@ fun SettingScreen(
                         )
                     }
                     item {
-                        val steps = listOf(5, 10, 15, 30, 60)
                         SettingRowItem(
                             title = "快进 / 快退步长",
                             value = "${playTimeStep} 秒",
                             onClick = {
-                                val idx = steps.indexOf(playTimeStep)
-                                playTimeStep = steps[(idx + 1) % steps.size]
+                                playTimeStep = SEEK_STEPS[(SEEK_STEPS.indexOf(playTimeStep) + 1) % SEEK_STEPS.size]
                                 Hawk.put(HawkConfig.PLAY_TIME_STEP, playTimeStep)
+                            }
+                        )
+                    }
+                    item {
+                        SettingRowItem(
+                            title = "长按快退 / 快进倍速",
+                            value = "${holdSpeed}×",
+                            onClick = {
+                                holdSpeed = HOLD_SPEEDS[(HOLD_SPEEDS.indexOf(holdSpeed) + 1) % HOLD_SPEEDS.size]
+                                Hawk.put(HawkConfig.PLAY_HOLD_SPEED, holdSpeed)
                             }
                         )
                     }
@@ -538,12 +549,16 @@ fun SettingScreen(
                             title = "清理图片与播放器临时缓存",
                             value = "立即释放本地缓存空间（不影响已下载的离线剧集）",
                             onClick = {
-                                scope.launch(Dispatchers.IO) {
-                                    FileUtils.cleanPlayerCache()
-                                    FileUtils.recursiveDelete(context.cacheDir)
-                                    withContext(Dispatchers.Main) {
-                                        Toast.makeText(context, "缓存已清理完毕", Toast.LENGTH_SHORT).show()
+                                scope.launch {
+                                    val message = try {
+                                        withContext(Dispatchers.IO) { FileUtils.cleanTemporaryCache() }
+                                        "缓存已清理完毕"
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        "部分缓存暂时无法清理"
                                     }
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                 }
                             }
                         )

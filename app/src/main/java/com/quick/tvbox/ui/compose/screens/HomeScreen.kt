@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,11 +25,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
@@ -39,6 +44,8 @@ import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -67,19 +74,27 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.lzy.okgo.OkGo
 import com.orhanobut.hawk.Hawk
-import com.quick.tvbox.R
 import com.quick.tvbox.api.ApiConfig
 import com.quick.tvbox.bean.AbsSortXml
 import com.quick.tvbox.bean.AbsXml
@@ -91,10 +106,10 @@ import com.quick.tvbox.data.AppDataManager
 import com.quick.tvbox.ui.compose.components.MediaPosterCard
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
-import com.quick.tvbox.ui.compose.components.TvAuroraFeatureTile
 import com.quick.tvbox.ui.compose.components.TvChannelTab
 import com.quick.tvbox.ui.compose.components.TvFilterChip
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
+import com.quick.tvbox.ui.compose.image.TvBoxCoilLoader
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.DefaultConfig
@@ -160,7 +175,7 @@ fun HomeScreen(
 
     var homeRecMode by remember { mutableIntStateOf(Hawk.get(HawkConfig.HOME_REC, 1)) }
     var homeGridStyle by remember { mutableStateOf(Hawk.get(HawkConfig.HOME_REC_STYLE, true)) }
-    var showSourceInHeader by remember { mutableStateOf(Hawk.get(HawkConfig.HOME_SHOW_SOURCE, true)) }
+    val showSourceInHeader = remember { Hawk.get(HawkConfig.HOME_SHOW_SOURCE, true) }
     val menuInTop = remember { Hawk.get(HawkConfig.HOME_MENU_POSITION, true) }
     val searchInTop = remember { Hawk.get(HawkConfig.HOME_SEARCH_POSITION, false) }
     var deleteHistoryMode by remember { mutableStateOf(false) }
@@ -176,7 +191,7 @@ fun HomeScreen(
     var categoryPageCount by remember { mutableIntStateOf(1) }
     val activeFilterSelections = remember { mutableStateMapOf<String, String>() }
 
-    // 实时观察 Room 历史记录表，在 HOME_REC==2 时零延迟响应历史更新与删除
+    // 续看横栏与最近观看共用同一次 Room 观察。
     val recordFlow = remember { AppDataManager.get().vodRecordDao.observeAll(30) }
     var historyVideos by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
     LaunchedEffect(recordFlow) {
@@ -193,6 +208,7 @@ fun HomeScreen(
                 }
             }
             historyVideos = vods
+            if (vods.isEmpty()) deleteHistoryMode = false
         }
     }
 
@@ -366,7 +382,8 @@ fun HomeScreen(
     }
 
     fun handlePosterClick(vod: Movie.Video) {
-        if (homeRecMode == 2 && deleteHistoryMode && !vod.id.isNullOrEmpty()) {
+        // 续看和推荐可能同时显示同一影片，只有历史列表里的对象允许删除。
+        if (deleteHistoryMode && historyVideos.any { it === vod } && !vod.id.isNullOrEmpty()) {
             scope.launch(Dispatchers.IO) {
                 val info = RoomDataManger.getVodInfo(vod.sourceKey, vod.id)
                 if (info != null) {
@@ -432,7 +449,7 @@ fun HomeScreen(
             .fillMaxSize()
             .padding(
                 horizontal = if (isMobile) 14.dp else 28.dp,
-                vertical = if (isMobile) 10.dp else 18.dp
+                vertical = if (isMobile) 6.dp else 12.dp
             )
     ) {
         // ====== 1. 顶部状态与站点栏（腾讯视频手机顶栏 vs 云视听极光 TV 顶栏） ======
@@ -590,10 +607,9 @@ fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(if (isMobile) 8.dp else 10.dp))
-
         // ====== 2. 云视听极光 / 腾讯视频大字横向频道导航栏 ======
         if (sortList.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(if (isMobile) 4.dp else 8.dp),
                 contentPadding = PaddingValues(vertical = 2.dp),
@@ -612,9 +628,9 @@ fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(if (isMobile) 8.dp else 10.dp))
+        Spacer(Modifier.height(4.dp))
 
-        // ====== 3. 主内容区（精选工作台 vs 频道分类海报墙） ======
+        // ====== 3. 精选内容流 / 频道分类海报墙 ======
         if (selectedSortId == "my0") {
             HomeDashboardContent(
                 menuInTop = menuInTop,
@@ -649,7 +665,7 @@ fun HomeScreen(
                 },
                 onPosterClick = ::handlePosterClick,
                 onPosterLongClick = { vod ->
-                    if (homeRecMode == 2 && !vod.id.isNullOrEmpty()) {
+                    if (historyVideos.any { it === vod } && !vod.id.isNullOrEmpty()) {
                         deleteHistoryMode = !deleteHistoryMode
                     } else if (!vod.name.isNullOrEmpty()) {
                         onNavigateFastSearch(vod.name)
@@ -742,261 +758,329 @@ private fun HomeDashboardContent(
     onNavigateSettings: () -> Unit
 ) {
     val isMobile = LocalIsMobile.current
-    Column(modifier = Modifier.fillMaxSize()) {
-        // 电视端展示极光风格「金刚区」功能磁贴栏（图标圆章 + 主副标题双层结构，与上方频道栏、下方海报墙层次分明）
-        if (!isMobile) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(vertical = 2.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (!searchInTop) item(key = "search") {
-                    TvAuroraFeatureTile(
-                        title = "全网搜索", subtitle = "片名 · 首字母", icon = Icons.Default.Search,
-                        accentColor = Color(0xFF42A5F5), onClick = onNavigateSearch
-                    )
-                }
-                item(key = "live") {
-                    TvAuroraFeatureTile(
-                        title = "电视直播",
-                        subtitle = "央视卫视秒切",
-                        icon = Icons.Default.LiveTv,
-                        accentColor = Color(0xFFFF7043),
-                        onClick = onNavigateLive
-                    )
-                }
-                item(key = "history") {
-                    TvAuroraFeatureTile(
-                        title = "观看历史",
-                        subtitle = "断点极速续播",
-                        icon = Icons.Default.History,
-                        accentColor = Color(0xFF29B6F6),
-                        onClick = onNavigateHistory
-                    )
-                }
-                item(key = "collect") {
-                    TvAuroraFeatureTile(
-                        title = "我的收藏",
-                        subtitle = "追剧片单管理",
-                        icon = Icons.Default.Favorite,
-                        accentColor = Color(0xFFEC407A),
-                        onClick = onNavigateCollect
-                    )
-                }
-                item(key = "downloads") {
-                    TvAuroraFeatureTile(
-                        title = "离线缓存",
-                        subtitle = "本地无网畅看",
-                        icon = Icons.Default.CloudDownload,
-                        accentColor = Color(0xFF26A69A),
-                        onClick = onNavigateDownloads
-                    )
-                }
-                item(key = "drive") {
-                    TvAuroraFeatureTile(
-                        title = "网盘媒体",
-                        subtitle = "WebDAV · Alist",
-                        icon = Icons.Default.FolderShared,
-                        accentColor = Color(0xFFFFA726),
-                        onClick = onNavigateDrive
-                    )
-                }
-                item(key = "push") {
-                    TvAuroraFeatureTile(
-                        title = "远程投屏",
-                        subtitle = "扫码推送直链",
-                        icon = Icons.Default.Cast,
-                        accentColor = Color(0xFFAB47BC),
-                        onClick = onNavigatePush
-                    )
-                }
-                item(key = "apps") {
-                    TvAuroraFeatureTile(
-                        title = "应用中心",
-                        subtitle = "本机已装应用",
-                        icon = Icons.Default.Apps,
-                        accentColor = Color(0xFF7E57C2),
-                        onClick = onNavigateApps
-                    )
-                }
-                if (!menuInTop) {
-                    item(key = "settings") {
-                        TvAuroraFeatureTile(
-                            title = "系统设置",
-                            subtitle = "订阅与解码器",
-                            icon = Icons.Default.Settings,
-                            accentColor = Color(0xFF78909C),
-                            onClick = onNavigateSettings
-                        )
-                    }
-                }
+    val historyOnly = homeRecMode == 2
+    val displayList = when (homeRecMode) {
+        0 -> doubanVideos
+        2 -> historyVideos
+        else -> siteRecVideos
+    }
+    val showStatus = homeRecMode == 1 && (loadingText != null || needsSubscription || configErrorMsg != null)
+    // 主推荐只挑选已加载的条目，不补拉详情；无图时也保留可操作的推荐。
+    val featured = if (historyOnly || showStatus) emptyList() else displayList.take(8)
+        .filter { !it.name.isNullOrBlank() }
+        .sortedBy { it.pic.isNullOrBlank() }
+        .take(5)
+
+    // 跨列内容与海报共用滚动容器，遥控器逐行下移时主视觉自然滚出屏幕。
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(if (isMobile) 3 else 5),
+        horizontalArrangement = Arrangement.spacedBy(if (isMobile) 10.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isMobile) 12.dp else 14.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        if (showStatus) {
+            item(key = "subscription", span = { GridItemSpan(maxLineSpan) }) {
+                HomeSubscriptionStatus(loadingText, configErrorMsg, needsSubscription, onOpenSource, onRetryConfig)
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-
-        val recTitle = when (homeRecMode) {
-            0 -> "豆瓣高分热播"
-            2 -> if (deleteHistoryMode) "最近观看 · 删除模式（点击卡片移除）" else "最近观看"
-            else -> "精选热播推荐"
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            if (!isMobile) Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f, fill = false)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(4.dp)
-                        .height(if (isMobile) 15.dp else 18.dp)
-                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
-                )
-                Text(
-                    text = recTitle,
-                    color = Color.White,
-                    fontSize = if (isMobile) 16.sp else 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!isMobile && homeRecMode == 2 && !deleteHistoryMode) {
-                    Text(
-                        text = "按菜单键或长按可删除",
-                        color = Color(0x80FFFFFF),
-                        fontSize = 12.sp,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(1 to "站点推荐", 0 to "豆瓣热播", 2 to "最近观看").forEach { (mode, label) ->
-                    TvFilterChip(
-                        text = if (mode == 2 && deleteHistoryMode && isMobile) "删除模式" else label,
-                        selected = homeRecMode == mode,
-                        modifier = if (isMobile) Modifier.weight(1f).height(38.dp) else Modifier,
-                        onClick = { onSelectRecMode(mode) }
-                    )
-                }
-                if (!isMobile) {
-                    TvActionButton(
-                        text = if (homeGridStyle) "海报墙" else "单行流",
-                        icon = if (homeGridStyle) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
-                        compact = true,
-                        onClick = onToggleGridStyle
-                    )
-                }
+        } else if (featured.isNotEmpty()) {
+            item(key = "featured-$homeRecMode", span = { GridItemSpan(maxLineSpan) }) {
+                HomeSpotlight(featured, homeRecMode == 0, onPosterClick, onPosterLongClick)
             }
         }
-
-        Spacer(modifier = Modifier.height(if (isMobile) 10.dp else 12.dp))
-
-        if (homeRecMode == 1 && (loadingText != null || needsSubscription || configErrorMsg != null)) {
-            val failed = configErrorMsg != null && loadingText == null
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-                    .background(if (failed) Color(0x554A242D) else Color(0xCC1C2030), RoundedCornerShape(14.dp))
-                    .padding(if (isMobile) 16.dp else 14.dp)
-            ) {
-                if (loadingText != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text(loadingText, color = Color.White, fontSize = 14.sp)
-                    }
-                } else {
-                    Text(configErrorMsg ?: "添加点播订阅", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    if (!failed) Text("输入订阅地址、选择本地配置，或用手机扫码推送。", color = Color(0xBFFFFFFF), fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TvActionButton(if (needsSubscription) "配置订阅" else "切换站点", icon = Icons.Default.Storage,
-                            selected = true, onClick = onOpenSource)
-                        if (failed) TvActionButton("重试", icon = Icons.Default.Refresh, onClick = onRetryConfig)
-                    }
-                }
+        if (!isMobile) item(key = "tools", span = { GridItemSpan(maxLineSpan) }) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(2.dp)) {
+                if (!searchInTop) item { TvActionButton("全网搜索", onNavigateSearch, icon = Icons.Default.Search, compact = true) }
+                item { TvActionButton("电视直播", onNavigateLive, icon = Icons.Default.LiveTv, compact = true) }
+                item { TvActionButton("观看历史", onNavigateHistory, icon = Icons.Default.History, compact = true) }
+                item { TvActionButton("我的收藏", onNavigateCollect, icon = Icons.Default.Favorite, compact = true) }
+                item { TvActionButton("离线缓存", onNavigateDownloads, icon = Icons.Default.CloudDownload, compact = true) }
+                item { TvActionButton("网盘媒体", onNavigateDrive, icon = Icons.Default.FolderShared, compact = true) }
+                item { TvActionButton("远程投屏", onNavigatePush, icon = Icons.Default.Cast, compact = true) }
+                item { TvActionButton("应用中心", onNavigateApps, icon = Icons.Default.Apps, compact = true) }
+                if (!menuInTop) item { TvActionButton("系统设置", onNavigateSettings, icon = Icons.Default.Settings, compact = true) }
             }
-            return
         }
-
-        val displayList = when (homeRecMode) {
-            0 -> doubanVideos
-            2 -> historyVideos
-            else -> siteRecVideos
+        if (!historyOnly && historyVideos.isNotEmpty()) {
+            item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
+                ContinueWatching(historyVideos, deleteHistoryMode, onPosterClick, onPosterLongClick, onNavigateHistory)
+            }
         }
-
+        item(key = "modes", span = { GridItemSpan(maxLineSpan) }) {
+            HomeModes(homeRecMode, homeGridStyle, deleteHistoryMode, onSelectRecMode, onToggleGridStyle)
+        }
+        if (showStatus) return@LazyVerticalGrid
         if (displayList.isEmpty()) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                Text(
-                    text = if (homeRecMode == 2) "暂无观看历史" else "暂无推荐影视内容",
-                    color = Color(0x88FFFFFF),
-                    fontSize = 15.sp
-                )
+            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
+                    Text(if (historyOnly) "暂无观看历史" else "暂无推荐影视内容", color = Color(0x99FFFFFF), fontSize = 15.sp)
+                }
             }
         } else if (homeGridStyle) {
-            val gridCols = if (isMobile) 3 else 5
-            val hSpacing = if (isMobile) 10.dp else 16.dp
-            val vSpacing = if (isMobile) 12.dp else 18.dp
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(gridCols),
-                horizontalArrangement = Arrangement.spacedBy(hSpacing),
-                verticalArrangement = Arrangement.spacedBy(vSpacing),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 18.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                itemsIndexed(
-                    displayList,
-                    key = { idx, item -> "${item.sourceKey}_${item.id}_${item.name}_$idx" },
-                    contentType = { _, _ -> "poster" }
-                ) { _, vod ->
-                    MediaPosterCard(
-                        title = vod.name ?: "",
-                        picUrl = vod.pic,
-                        note = vod.note,
-                        sourceBadge = if (homeRecMode == 2) vod.sourceKey?.let { ApiConfig.get().getSource(it)?.name } else null,
-                        deleteMode = homeRecMode == 2 && deleteHistoryMode,
-                        onClick = { onPosterClick(vod) },
-                        onLongClick = { onPosterLongClick(vod) }
-                    )
-                }
+            itemsIndexed(displayList, key = ::homePosterKey, contentType = { _, _ -> "poster" }) { _, vod ->
+                HomePoster(vod, historyOnly, deleteHistoryMode, onPosterClick, onPosterLongClick)
             }
         } else {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                contentPadding = PaddingValues(vertical = 6.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                itemsIndexed(
-                    displayList,
-                    key = { idx, item -> "${item.sourceKey}_${item.id}_${item.name}_$idx" },
-                    contentType = { _, _ -> "poster" }
-                ) { _, vod ->
-                    MediaPosterCard(
-                        title = vod.name ?: "",
-                        picUrl = vod.pic,
-                        note = vod.note,
-                        sourceBadge = if (homeRecMode == 2) vod.sourceKey?.let { ApiConfig.get().getSource(it)?.name } else null,
-                        deleteMode = homeRecMode == 2 && deleteHistoryMode,
-                        onClick = { onPosterClick(vod) },
-                        onLongClick = { onPosterLongClick(vod) },
-                        modifier = Modifier.width(if (isMobile) 140.dp else 168.dp)
-                    )
+            item(key = "row-$homeRecMode", span = { GridItemSpan(maxLineSpan) }) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+                    itemsIndexed(displayList, key = ::homePosterKey) { _, vod ->
+                        HomePoster(vod, historyOnly, deleteHistoryMode, onPosterClick, onPosterLongClick,
+                            Modifier.width(if (isMobile) 132.dp else 160.dp))
+                    }
                 }
+            }
+        }
+    }
+}
+
+private fun homePosterKey(index: Int, item: Movie.Video) = "${item.sourceKey}_${item.id}_${item.name}_$index"
+
+/** 手机手动翻页；电视聚焦右侧片单即预览，确认直接打开，列表没有定时轮播。 */
+@Composable
+private fun HomeSpotlight(
+    videos: List<Movie.Video>,
+    hot: Boolean,
+    open: (Movie.Video) -> Unit,
+    longPress: (Movie.Video) -> Unit
+) {
+    if (LocalIsMobile.current) {
+        val pager = rememberPagerState { videos.size }
+        Box(Modifier.fillMaxWidth().heightIn(min = 162.dp, max = 260.dp).aspectRatio(1.9f)) {
+            HorizontalPager(state = pager, pageSpacing = 10.dp, modifier = Modifier.fillMaxSize()) { page ->
+                SpotlightCard(videos[page], hot, open, longPress, Modifier.fillMaxSize())
+            }
+            if (videos.size > 1) Row(
+                Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                repeat(videos.size) { index ->
+                    val current = index == pager.currentPage
+                    Box(Modifier.size(if (current) 16.dp else 5.dp, 5.dp)
+                        .background(if (current) Color.White else Color(0x70FFFFFF), RoundedCornerShape(4.dp)))
+                }
+            }
+        }
+    } else {
+        var selected by rememberSaveable { mutableIntStateOf(0) }
+        val current = selected.coerceIn(videos.indices)
+        val entries = remember(videos.size) { List(videos.size) { FocusRequester() } }
+        Row(Modifier.fillMaxWidth().height(204.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SpotlightCard(videos[current], hot, open, longPress, Modifier.weight(1f).fillMaxHeight()
+                .focusProperties { if (videos.size > 1) right = entries[current] })
+            if (videos.size > 1) Column(
+                Modifier.fillMaxWidth(0.27f).fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+            ) {
+                videos.forEachIndexed { index, vod ->
+                    TvFocusableSurface(
+                        onClick = { open(vod) }, onLongClick = { longPress(vod) },
+                        modifier = Modifier.fillMaxWidth().height(36.dp).focusRequester(entries[index])
+                            .onFocusChanged { if (it.isFocused) selected = index },
+                        selected = current == index, defaultBg = Color(0x10FFFFFF), focusScale = 1f
+                    ) { focused ->
+                        Row(Modifier.align(Alignment.CenterStart).padding(horizontal = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("0${index + 1}", color = if (focused) Color.White else Color(0x99FFFFFF), fontSize = 13.sp)
+                            Text(vod.name.orEmpty(), color = Color.White, fontSize = 15.sp, maxLines = 1,
+                                fontWeight = if (current == index) FontWeight.Bold else FontWeight.Medium,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpotlightCard(
+    vod: Movie.Video,
+    hot: Boolean,
+    open: (Movie.Video) -> Unit,
+    longPress: (Movie.Video) -> Unit,
+    modifier: Modifier
+) {
+    val mobile = LocalIsMobile.current
+    val search = vod.id.isNullOrBlank() || vod.id.startsWith("msearch:")
+    val metadata = listOfNotNull(vod.year.takeIf { it > 0 }?.toString(), vod.type, vod.area, vod.note)
+        .filter { it.isNotBlank() }.distinct().joinToString("  ·  ")
+    val base = Color(0xFF172337)
+    TvFocusableSurface(
+        onClick = { open(vod) }, onLongClick = { longPress(vod) },
+        modifier = modifier, shape = RoundedCornerShape(14.dp),
+        focusScale = 1f, focusBorderWidth = 3.dp, defaultBg = base, focusedBg = base
+    ) { focused ->
+        // 不把竖海报横向拉伸：裁取偏上的主体，用渐隐遮住左边界，加载失败则露出底图。
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(base, Color(0xFF395478))))) {
+            Icon(Icons.Default.Movie, contentDescription = null, tint = Color(0x30FFFFFF),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = if (mobile) 20.dp else 68.dp)
+                    .size(if (mobile) 94.dp else 136.dp))
+            AsyncImage(
+                model = TvBoxCoilLoader.wrapModel(vod.pic), contentDescription = null,
+                contentScale = ContentScale.Crop, alignment = BiasAlignment(0f, -0.48f),
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(if (mobile) 0.65f else 0.59f)
+            )
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
+                (if (mobile) .36f else .42f) to base, .57f to base.copy(alpha = .68f), .84f to Color.Transparent
+            )).background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xA3090E19))))
+        }
+        Column(
+            Modifier.align(Alignment.CenterStart).fillMaxWidth(if (mobile) 0.71f else 0.60f)
+                .padding(start = if (mobile) 16.dp else 28.dp),
+            verticalArrangement = Arrangement.spacedBy(if (mobile) 6.dp else 9.dp)
+        ) {
+            Text(if (hot) "豆瓣热播" else "站点精选", color = Color(0xC7FFFFFF),
+                fontSize = if (mobile) 12.sp else 14.sp, letterSpacing = 1.sp)
+            Text(vod.name.orEmpty(), color = Color.White, fontWeight = FontWeight.Bold,
+                fontSize = if (mobile) 22.sp else 29.sp, lineHeight = if (mobile) 26.sp else 34.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (metadata.isNotEmpty()) Text(metadata, color = Color(0xDDFFFFFF),
+                fontSize = if (mobile) 12.sp else 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(
+                Modifier.background(if (focused) MaterialTheme.colorScheme.primary else Color.White, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val ink = if (focused) MaterialTheme.colorScheme.onPrimary else base
+                Icon(if (search) Icons.Default.Search else Icons.Default.PlayArrow, null, Modifier.size(16.dp), tint = ink)
+                Text(if (search) "搜索片名" else "查看详情", color = ink, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueWatching(
+    videos: List<Movie.Video>,
+    deleting: Boolean,
+    open: (Movie.Video) -> Unit,
+    longPress: (Movie.Video) -> Unit,
+    showAll: () -> Unit
+) {
+    val mobile = LocalIsMobile.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (deleting) "点击移除 · 返回结束" else "继续观看", color = Color.White,
+                fontSize = if (mobile) 16.sp else 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TvFocusableSurface(onClick = showAll, defaultBg = Color.Transparent, focusBorderWidth = 0.dp,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)) {
+                Text("全部历史  ›", color = Color(0xD9FFFFFF), fontSize = 13.sp)
+            }
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 2.dp)) {
+            itemsIndexed(videos, key = ::homePosterKey) { _, vod ->
+                TvFocusableSurface(
+                    onClick = { open(vod) }, onLongClick = { longPress(vod) },
+                    modifier = Modifier.width(if (mobile) 174.dp else 212.dp),
+                    defaultBg = Color(0x19FFFFFF), focusScale = 1f
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(end = 10.dp)) {
+                        Box(Modifier.size(46.dp, 62.dp).background(Color(0xFF24314A)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.PlayArrow, null, tint = Color.White)
+                            AsyncImage(model = TvBoxCoilLoader.wrapModel(vod.pic), contentDescription = null,
+                                contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(vod.name.orEmpty(), color = Color.White, fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (deleting) "移除记录" else vod.note.orEmpty().ifBlank { "继续播放" },
+                                color = Color(0xBCFFFFFF), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomePoster(
+    vod: Movie.Video,
+    history: Boolean,
+    deleting: Boolean,
+    open: (Movie.Video) -> Unit,
+    longPress: (Movie.Video) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    MediaPosterCard(
+        title = vod.name.orEmpty(), picUrl = vod.pic, note = vod.note,
+        sourceBadge = if (history) vod.sourceKey?.let { ApiConfig.get().getSource(it)?.name } else null,
+        deleteMode = history && deleting,
+        onClick = { open(vod) }, onLongClick = { longPress(vod) }, modifier = modifier
+    )
+}
+
+@Composable
+private fun HomeModes(
+    homeRecMode: Int,
+    homeGridStyle: Boolean,
+    deleteHistoryMode: Boolean,
+    onSelectRecMode: (Int) -> Unit,
+    onToggleGridStyle: () -> Unit
+) {
+    val isMobile = LocalIsMobile.current
+    val recTitle = when (homeRecMode) {
+        0 -> "豆瓣热播"
+        2 -> if (deleteHistoryMode) "最近观看 · 点击卡片移除" else "最近观看"
+        else -> "为你推荐"
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (!isMobile) {
+            Text(recTitle, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            if (homeRecMode == 2 && !deleteHistoryMode) {
+                Text("按菜单键或长按可删除", color = Color(0x99FFFFFF), fontSize = 12.sp)
+            }
+            Spacer(Modifier.weight(1f))
+        }
+        listOf(1 to "站点推荐", 0 to "豆瓣热播", 2 to "最近观看").forEach { (mode, label) ->
+            TvFilterChip(
+                text = if (isMobile && deleteHistoryMode && mode == 2 && homeRecMode == 2) "删除模式" else label,
+                selected = homeRecMode == mode,
+                modifier = if (isMobile) Modifier.weight(1f).height(38.dp) else Modifier,
+                onClick = { onSelectRecMode(mode) }
+            )
+        }
+        if (!isMobile) TvActionButton(
+            text = if (homeGridStyle) "海报墙" else "单行流",
+            icon = if (homeGridStyle) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
+            compact = true, onClick = onToggleGridStyle
+        )
+    }
+}
+
+@Composable
+private fun HomeSubscriptionStatus(
+    loadingText: String?,
+    configErrorMsg: String?,
+    needsSubscription: Boolean,
+    onOpenSource: () -> Unit,
+    onRetryConfig: () -> Unit
+) {
+    val failed = configErrorMsg != null && loadingText == null
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth()
+            .background(if (failed) Color(0x554A242D) else Color(0xCC1C2030), RoundedCornerShape(14.dp))
+            .padding(16.dp)
+    ) {
+        if (loadingText != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Text(loadingText, color = Color.White, fontSize = 14.sp)
+            }
+        } else {
+            Text(configErrorMsg ?: "添加点播订阅", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            if (!failed) Text("输入订阅地址、选择本地配置，或用手机扫码推送。", color = Color(0xBFFFFFFF), fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvActionButton(if (needsSubscription) "配置订阅" else "切换站点", icon = Icons.Default.Storage,
+                    selected = true, onClick = onOpenSource)
+                if (failed) TvActionButton("重试", icon = Icons.Default.Refresh, onClick = onRetryConfig)
             }
         }
     }

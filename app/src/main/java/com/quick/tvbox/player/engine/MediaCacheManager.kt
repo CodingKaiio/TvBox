@@ -74,6 +74,15 @@ object MediaCacheManager {
         }
     }
 
+    /** 播放器可能仍持有该实例；不能直接删除它的目录或 release 后再复用。 */
+    @Synchronized
+    fun clearActiveCache(directory: File): Boolean {
+        val cache = simpleCache ?: return false
+        if (!SimpleCache.isCacheFolderLocked(directory)) return false
+        cache.keys.forEach(cache::removeResource)
+        return true
+    }
+
     private fun baseOkHttpClient(): OkHttpClient {
         return try {
             com.quick.tvbox.util.OkGoHelper.exoClient

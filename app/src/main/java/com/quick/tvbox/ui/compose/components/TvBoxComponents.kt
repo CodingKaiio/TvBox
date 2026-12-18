@@ -1,5 +1,6 @@
 package com.quick.tvbox.ui.compose.components
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -8,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,7 +30,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -37,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,8 +58,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -66,7 +72,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import coil3.compose.AsyncImage
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -322,66 +331,6 @@ fun TvChannelTab(
     }
 }
 
-/**
- * 云视听极光 TV 首页「金刚区」功能入口磁贴（区分于普通胶囊按钮与影视海报，提升客厅大屏视觉呼吸感）
- */
-@Composable
-fun TvAuroraFeatureTile(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    accentColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = LocalTvBoxPalette.current
-    TvFocusableSurface(
-        onClick = onClick,
-        focusScale = 1.06f,
-        focusBorderWidth = 2.dp,
-        shape = RoundedCornerShape(12.dp),
-        defaultBg = Color(0xCC1A1E2E),
-        focusedBg = palette.primary,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-        modifier = modifier
-    ) { isFocused ->
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(if (isFocused) Color(0x33FFFFFF) else accentColor.copy(alpha = 0.22f))
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = title,
-                    tint = if (isFocused) palette.onPrimary else accentColor,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    text = title,
-                    color = if (isFocused) palette.onPrimary else Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-                Text(
-                    text = subtitle,
-                    color = if (isFocused) palette.onPrimary.copy(alpha = 0.85f) else Color(0x99FFFFFF),
-                    fontSize = 11.sp,
-                    maxLines = 1
-                )
-            }
-        }
-    }
-}
-
 @Composable
 fun TvFilterChip(
     text: String,
@@ -620,18 +569,42 @@ fun TvAdaptiveDialog(
     onDismiss: () -> Unit,
     width: Dp = 540.dp,
     dismissLabel: String = "关闭",
+    playerPanel: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
+    val immersive = playerPanel && LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = !immersive)
     ) {
         // 使用弹窗实际可用空间（含 TV 自定义密度、分屏、软键盘），而不是系统屏幕 dp。
         CompositionLocalProvider(LocalDensity provides density) {
-            BoxWithConstraints(modifier = Modifier.padding(12.dp)) {
-                val effectiveWidth = minOf(width, maxWidth)
-                DialogPanel(title, onDismiss, effectiveWidth, dismissLabel, content)
+            if (playerPanel) {
+                // 选集时保留正常亮度的视频；窗口仍负责拦截外部点击、返回和 TV 焦点。
+                val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+                SideEffect {
+                    window?.setDimAmount(0f)
+                    if (immersive && window != null) {
+                        WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+                    }
+                }
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val bottom = maxHeight > maxWidth
+                    val panelWidth = if (bottom) maxWidth else minOf(width, (maxWidth * .46f).coerceAtLeast(276.dp), maxWidth)
+                    val panelHeight = if (bottom) maxOf(maxHeight * .5f, maxHeight - maxWidth * 9 / 16) else maxHeight
+                    val outside = if (bottom) Modifier.fillMaxWidth().height(maxHeight - panelHeight)
+                        else Modifier.fillMaxHeight().width(maxWidth - panelWidth)
+                    Box(outside.pointerInput(onDismiss) { detectTapGestures { onDismiss() } })
+                    val shape = if (bottom) RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                        else RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
+                    DialogPanel(title, onDismiss, panelWidth, dismissLabel, content,
+                        Modifier.align(Alignment.BottomEnd).height(panelHeight).background(Color(0xFF161924), shape))
+                }
+            } else {
+                BoxWithConstraints(modifier = Modifier.padding(12.dp)) {
+                    DialogPanel(title, onDismiss, minOf(width, maxWidth), dismissLabel, content)
+                }
             }
         }
     }
@@ -639,15 +612,15 @@ fun TvAdaptiveDialog(
 
 @Composable
 private fun DialogPanel(
-    title: String, onDismiss: () -> Unit, effectiveWidth: Dp, dismissLabel: String, content: @Composable () -> Unit
+    title: String, onDismiss: () -> Unit, effectiveWidth: Dp, dismissLabel: String, content: @Composable () -> Unit,
+    panel: Modifier? = null
 ) {
+    val shape = RoundedCornerShape(18.dp)
+    val container = panel ?: Modifier.clip(shape).background(Color(0xF7161924)).border(1.dp, Color(0x2EFFFFFF), shape)
     Column(
-        modifier = Modifier
+        modifier = container
             .width(effectiveWidth)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xF7161924))
-            .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(18.dp))
-            .padding(if (effectiveWidth < 420.dp) 15.dp else 22.dp)
+            .padding(if (panel != null) 12.dp else if (effectiveWidth < 420.dp) 15.dp else 22.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -672,7 +645,7 @@ private fun DialogPanel(
                 onClick = onDismiss
             )
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(if (panel != null) 6.dp else 14.dp))
         content()
     }
 }

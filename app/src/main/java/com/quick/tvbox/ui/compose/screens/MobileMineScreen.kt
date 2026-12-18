@@ -1,16 +1,12 @@
 package com.quick.tvbox.ui.compose.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,14 +35,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.quick.tvbox.api.ApiConfig
 import com.quick.tvbox.bean.VodInfo
 import com.quick.tvbox.cache.RoomDataManger
 import com.quick.tvbox.data.AppDataManager
@@ -59,10 +53,7 @@ import com.quick.tvbox.viewmodel.SubscriptionViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * 手机竖屏版「我的」聚合工作台：
- * 整合当前订阅与站点卡片、横向最近观看续播栏、我的收藏、离线缓存、网盘媒体、远程投屏推送与系统全局设置入口。
- */
+/** 手机「我的」：常用入口、最近观看、订阅与媒体工具。 */
 @Composable
 fun MobileMineScreen(
     subscriptions: SubscriptionViewModel,
@@ -95,150 +86,40 @@ fun MobileMineScreen(
     val apiUrl = subscriptions.address
 
     LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // 1. 顶部订阅与当前站源概览卡
-        item(key = "header_card") {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xD91A1E2E))
-                    .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(14.dp))
-                    .padding(16.dp)
+        item(key = "header") {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.primary)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Storage,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "TVBox 移动版",
-                                color = Color.White,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = if (siteCount == 0) "尚未加载站点" else "$siteCount 个站点 · $homeSiteName",
-                                color = Color(0xBBFFFFFF),
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    TvActionButton(
-                        text = "设置",
-                        icon = Icons.Default.Settings,
-                        compact = true,
-                        onClick = onNavigateSettings
-                    )
-                }
-
-                TvFocusableSurface(onClick = { subscriptions.edit() }, modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp), defaultBg = Color(0x12FFFFFF)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(subscriptions.progress ?: sourceLabel(apiUrl).ifBlank { "添加点播订阅" },
-                            color = Color(0xCCFFFFFF), fontSize = 13.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Text(if (apiUrl.isEmpty()) "配置" else "换源", color = Color.White, fontSize = 13.sp)
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color.LightGray, modifier = Modifier.size(18.dp))
-                    }
-                }
+                Text("我的", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                TvActionButton("设置", onClick = onNavigateSettings, icon = Icons.Default.Settings, compact = true)
             }
         }
 
-        // 2. 横向最近观看快捷续播栏
-        item(key = "recent_history") {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xCC161925))
-                    .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(14.dp))
-                    .padding(14.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.History,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "最近观看",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    TvFocusableSurface(
-                        onClick = onNavigateHistory,
-                        defaultBg = Color.Transparent,
-                        focusedBg = Color(0x33FFFFFF),
-                        focusBorderWidth = 0.dp,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("全部记录", color = Color(0xAAFFFFFF), fontSize = 12.sp)
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = Color(0xAAFFFFFF),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
+        item(key = "shortcuts") {
+            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))) {
+                MineShortcut(Icons.Default.History, "观看历史", "全部记录", Modifier.weight(1f), onNavigateHistory)
+                MineShortcut(Icons.Default.Favorite, "我的收藏", "${collects.size} 部", Modifier.weight(1f), onNavigateCollect)
+                MineShortcut(Icons.Default.CloudDownload, "离线缓存", "${allDownloads.size} 个任务", Modifier.weight(1f), onNavigateDownloads)
+            }
+        }
 
-                if (recentVods.isEmpty()) {
-                    Text(
-                        text = "暂无最近观看记录",
-                        color = Color(0x77FFFFFF),
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                } else {
+        if (recentVods.isNotEmpty()) {
+            item(key = "recent_history") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("继续观看", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(recentVods, key = { "${it.sourceKey}_${it.id}" }) { info ->
-                            val sName = ApiConfig.get().getSource(info.sourceKey)?.name ?: info.sourceKey
                             MediaPosterCard(
-                                title = info.name ?: "",
+                                title = info.name.orEmpty(),
                                 picUrl = info.pic,
                                 note = if (!info.playNote.isNullOrBlank()) "看到 ${info.playNote}" else info.note,
-                                sourceBadge = sName,
+                                sourceBadge = subscriptions.config.getSource(info.sourceKey)?.name ?: info.sourceKey,
                                 onClick = {
                                     NavSessionStore.prepareDetailHint(info.name, info.pic)
                                     onNavigateDetail(info.sourceKey.orEmpty(), info.id.orEmpty())
@@ -251,91 +132,57 @@ fun MobileMineScreen(
             }
         }
 
-        // 3. 常用功能列表卡片
-        item(key = "menu_items") {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                MobileMineMenuRow(
-                    icon = Icons.Default.Favorite,
-                    title = "我的收藏",
-                    subtitle = "已收藏 ${collects.size} 部影视",
-                    onClick = onNavigateCollect
+        item(key = "tools") {
+            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))) {
+                MineToolRow(
+                    icon = Icons.Default.Storage,
+                    title = if (siteCount == 0) "点播订阅" else "$homeSiteName · $siteCount 个站点",
+                    detail = subscriptions.progress ?: sourceLabel(apiUrl).ifBlank { "添加点播订阅" },
+                    action = if (apiUrl.isEmpty()) "配置" else "换源",
+                    onClick = { subscriptions.edit() }
                 )
-                MobileMineMenuRow(
-                    icon = Icons.Default.CloudDownload,
-                    title = "离线缓存",
-                    subtitle = "共 ${allDownloads.size} 个缓存选集任务",
-                    onClick = onNavigateDownloads
-                )
-                MobileMineMenuRow(
-                    icon = Icons.Default.FolderShared,
-                    title = "网盘与局域网媒体",
-                    subtitle = "本地目录、WebDAV 和 Alist",
-                    onClick = onNavigateDrive
-                )
-                MobileMineMenuRow(
-                    icon = Icons.Default.Cast,
-                    title = "远程推送与直链播放",
-                    subtitle = "扫码投屏或粘贴视频链接",
-                    onClick = onNavigatePush
-                )
-                MobileMineMenuRow(
-                    icon = Icons.Default.Settings,
-                    title = "系统全局设置",
-                    subtitle = "订阅、播放、主题、网络与备份",
-                    onClick = onNavigateSettings
-                )
+                MineToolRow(Icons.Default.FolderShared, "网盘与局域网媒体", "本地目录、WebDAV 和 Alist", onClick = onNavigateDrive)
+                MineToolRow(Icons.Default.Cast, "远程推送与直链播放", "扫码投屏或粘贴视频链接", onClick = onNavigatePush)
             }
         }
     }
 }
 
 @Composable
-private fun MobileMineMenuRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit
-) {
+private fun MineShortcut(icon: ImageVector, title: String, detail: String, modifier: Modifier, onClick: () -> Unit) {
     TvFocusableSurface(
-        onClick = onClick,
-        focusScale = 1.01f,
-        shape = RoundedCornerShape(12.dp),
-        defaultBg = Color(0xCC181B28),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 13.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(12.dp))
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        onClick = onClick, modifier = modifier,
+        defaultBg = Color.Transparent, focusBorderWidth = 0.dp,
+        contentPadding = PaddingValues(vertical = 12.dp)
+    ) { focused ->
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(22.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Text(
-                    text = subtitle,
-                    color = Color(0x99FFFFFF),
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Icon(icon, null, tint = if (focused) Color.White else MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+            Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(detail, color = Color(0xAAFFFFFF), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun MineToolRow(icon: ImageVector, title: String, detail: String, action: String? = null, onClick: () -> Unit) {
+    TvFocusableSurface(
+        onClick = onClick, modifier = Modifier.fillMaxWidth(),
+        defaultBg = Color.Transparent, focusBorderWidth = 0.dp,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(icon, null, tint = Color(0xDDFFFFFF), modifier = Modifier.size(21.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(detail, color = Color(0xAAFFFFFF), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = Color(0x88FFFFFF),
-                modifier = Modifier.size(20.dp)
-            )
+            if (action != null) Text(action, color = Color.White, fontSize = 13.sp)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color(0x88FFFFFF), modifier = Modifier.size(18.dp))
         }
     }
 }

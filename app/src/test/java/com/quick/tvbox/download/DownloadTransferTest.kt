@@ -121,7 +121,7 @@ class DownloadTransferTest {
             #EXT-X-ENDLIST
         """.trimIndent())
         val segment = files.newFile("seg_00000.ts")
-        files.newFile("key_0.key").writeText("key")
+        files.newFile("key_0.key").writeBytes(ByteArray(16))
         assertFalse(index.hasPlaylistFiles(1))
         files.newFile("init_0.mp4").writeText("init")
         assertFalse(index.hasPlaylistFiles(1))

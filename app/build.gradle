@@ -7,6 +7,15 @@ def static buildTime() {
     return new Date().format("yyyyMMdd_HHmm", TimeZone.getTimeZone("GMT+08:00"))
 }
 
+// 所有渠道和 ABI 共用一把持久发布密钥；不要在构建时生成新密钥或回退到调试证书。
+def releasePropertiesFile = rootProject.file(providers.environmentVariable('TVBOX_SIGNING_PROPERTIES')
+        .getOrElse("${System.getProperty('user.home')}/.android/tvbox-signing/release.properties"))
+def releaseProperties = new Properties()
+if (releasePropertiesFile.isFile()) {
+    releasePropertiesFile.withReader('UTF-8') { releaseProperties.load(it) }
+}
+def hasReleaseSigning = ['storeFile', 'storePassword', 'keyAlias'].every { releaseProperties.getProperty(it) }
+
 android {
     namespace 'com.quick.tvbox'
     compileSdk 37
@@ -28,8 +37,23 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            if (hasReleaseSigning) {
+                storeFile = releasePropertiesFile.parentFile.toPath().resolve(releaseProperties.storeFile).toFile()
+                storePassword = releaseProperties.storePassword
+                keyAlias = releaseProperties.keyAlias
+                keyPassword = releaseProperties.keyPassword ?: releaseProperties.storePassword
+            }
+            enableV1Signing = true // Android 6.0 的旧电视只支持 v1
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig signingConfigs.release
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             minifyEnabled true
         }
@@ -69,6 +93,13 @@ android {
     }
 
     applicationVariants.configureEach { variant ->
+        if (variant.buildType.name == 'release' && !hasReleaseSigning) {
+            variant.preBuildProvider.configure {
+                doFirst {
+                    throw new GradleException('Release 签名未配置。请按 README 设置 TVBOX_SIGNING_PROPERTIES（storeFile、storePassword、keyAlias）。')
+                }
+            }
+        }
         variant.outputs.configureEach { output ->
             def flavorNames = variant.productFlavors.collect { it.name }.join('-')
             outputFileName = "TVBox_${variant.buildType.name}-${flavorNames}.apk"

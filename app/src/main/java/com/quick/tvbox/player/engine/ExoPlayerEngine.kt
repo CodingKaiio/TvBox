@@ -51,6 +51,7 @@ data class ExoTrackOption(
 
 @Immutable
 data class PlayerUiState(
+    val mediaGeneration: Long = 0L,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val isPrepared: Boolean = false,
@@ -403,6 +404,7 @@ class ExoPlayerEngine(context: Context) {
 
         _uiState.update {
             it.copy(
+                mediaGeneration = it.mediaGeneration + 1,
                 currentUrl = url,
                 isPlaying = false,
                 isBuffering = true,
@@ -453,7 +455,8 @@ class ExoPlayerEngine(context: Context) {
             initialSeekPositionMs = getCurrentPosition()
         }
         appliedInitialSeek = initialSeekPositionMs == 0L
-        _uiState.update { it.copy(isPrepared = false, isPlaying = false, isBuffering = true) }
+        setTempSpeedBoost(false)
+        _uiState.update { it.copy(mediaGeneration = it.mediaGeneration + 1, isPrepared = false, isPlaying = false, isBuffering = true) }
 
         val proxyConfig = Hawk.get(HawkConfig.PROXY_SERVER, "").trim()
         if (proxyConfig.isEmpty()) {
@@ -599,8 +602,9 @@ class ExoPlayerEngine(context: Context) {
         _uiState.update { it.copy(speed = clamped, isTempBoostSpeed = false) }
     }
 
-    fun setTempSpeedBoost(enabled: Boolean) {
-        val target = if (enabled) 2.0f else savedNormalSpeed
+    fun setTempSpeedBoost(enabled: Boolean, multiplier: Int = 2) {
+        if (!enabled && !uiState.value.isTempBoostSpeed) return
+        val target = if (enabled) multiplier.coerceIn(2, 8).toFloat() else savedNormalSpeed
         exoPlayer?.playbackParameters = PlaybackParameters(target)
         _uiState.update { it.copy(speed = target, isTempBoostSpeed = enabled) }
     }
@@ -660,6 +664,9 @@ class ExoPlayerEngine(context: Context) {
         exoPlayer?.clearMediaItems()
         _uiState.update {
             it.copy(
+                mediaGeneration = it.mediaGeneration + 1,
+                speed = savedNormalSpeed,
+                isTempBoostSpeed = false,
                 isPlaying = false,
                 isBuffering = false,
                 isPrepared = false,

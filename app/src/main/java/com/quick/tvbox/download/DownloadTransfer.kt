@@ -63,8 +63,9 @@ internal fun File.publishDownload(target: File, expectedBytes: Long) {
 }
 
 /** 本地索引还在不代表缓存可用；只对用户点选的那一集逐行核实分片、密钥和初始化文件。 */
-internal fun File.hasPlaylistFiles(expectedSegments: Int): Boolean = useLines { lines ->
+internal fun File.hasPlaylistFiles(expectedSegments: Int, expectedBytes: Long = -1L): Boolean = useLines { lines ->
     var segments = 0
+    var segmentBytes = 0L
     var header = false
     var end = false
     val complete = lines.all { line ->
@@ -76,8 +77,15 @@ internal fun File.hasPlaylistFiles(expectedSegments: Int): Boolean = useLines { 
             line.isBlank() || line.startsWith('#') -> return@all true
             else -> { segments++; line }
         }
+        if ('/' in name || '\\' in name) return@all false
         val file = File(parentFile, name)
-        '/' !in name && file.isFile && file.length() > 0L
+        val bytes = file.length()
+        if (bytes <= 0 || !file.isFile || !file.canRead()) return@all false
+        if (line.startsWith("#EXT-X-KEY:") && "METHOD=AES-128" in line && bytes != 16L) return@all false
+        // 下载器的 totalBytes 只累计媒体分片，不含清单、KEY 和 MAP。
+        if (!line.startsWith('#')) segmentBytes += bytes
+        true
     }
-    complete && header && end && segments > 0 && segments == expectedSegments
+    complete && header && end && segments > 0 && segments == expectedSegments &&
+        (expectedBytes <= 0 || segmentBytes == expectedBytes)
 }

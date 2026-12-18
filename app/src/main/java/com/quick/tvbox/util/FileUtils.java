@@ -4,9 +4,11 @@ import android.os.Environment;
 import android.text.TextUtils;
 import android.util.Base64;
 
+import com.quick.tvbox.catvod.net.OkHttp;
 import com.quick.tvbox.catvod.utils.Path;
 import com.quick.tvbox.api.ClanAddress;
 import com.quick.tvbox.base.App;
+import com.quick.tvbox.player.engine.MediaCacheManager;
 import com.quick.tvbox.server.ControlManager;
 import com.quick.tvbox.util.StringUtils;
 import com.quick.tvbox.util.urlhttp.OkHttpUtil;
@@ -32,7 +34,13 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import coil3.ImageLoader;
+import coil3.SingletonImageLoader;
+import coil3.disk.DiskCache;
+import okhttp3.Cache;
+import okhttp3.Dns;
 import okhttp3.Response;
+import okhttp3.dnsoverhttps.DnsOverHttps;
 
 public class FileUtils {
 
@@ -299,9 +307,86 @@ public class FileUtils {
     }
 
     public static void cleanPlayerCache() {
-        recursiveDelete(new File(getCachePath() + File.separator + "thunder"));
-        recursiveDelete(new File(getExternalCachePath() + File.separator + "ijkcaches"));
-        recursiveDelete(new File(getExternalCachePath() + File.separator + "jpali" + File.separator + "Downloads"));
+        // 启动时只清旧播放器目录，也不能跟随 thunder、jpali 等目录上的链接。
+        try {
+            File internal = cacheRoot(getCacheDir());
+            File external = cacheRoot(getExternalCacheDir());
+            if (internal != null) deleteTemporaryEntry(new File(internal, "thunder"));
+            if (external == null) external = internal;
+            if (external != null) {
+                deleteTemporaryEntry(new File(external, "ijkcaches"));
+                deleteTemporaryEntry(new File(external, "jpali/Downloads"));
+            }
+        } catch (IOException | SecurityException ignored) {
+            // 缓存卷不可用不能阻断应用启动。
+        }
+    }
+
+    /** 仅供设置页在 IO 线程执行。活跃的磁盘缓存通过各自的 API 清空，保留索引和目录。 */
+    public static synchronized void cleanTemporaryCache() throws IOException {
+        cleanPlayerCache();
+        ImageLoader images = SingletonImageLoader.get(App.getInstance());
+        if (images.getMemoryCache() != null) images.getMemoryCache().clear();
+        DiskCache disk = images.getDiskCache();
+        Cache dns = dnsCache(OkGoHelper.dnsOverHttps);
+        Cache spiderDns = dnsCache(OkHttp.dns());
+        CacheEvictor evictor = dir -> {
+            if (disk != null && dir.equals(disk.getDirectory().toFile())) disk.clear();
+            else if (dns != null && dir.equals(dns.directory())) dns.evictAll();
+            else if (spiderDns != null && dir.equals(spiderDns.directory())) spiderDns.evictAll();
+            else return MediaCacheManager.INSTANCE.clearActiveCache(dir);
+            return true;
+        };
+        cleanTemporaryFiles(getCacheDir(), evictor);
+        cleanTemporaryFiles(getExternalCacheDir(), evictor);
+    }
+
+    private static Cache dnsCache(Dns dns) {
+        return dns instanceof DnsOverHttps ? ((DnsOverHttps) dns).client().cache() : null;
+    }
+
+    interface CacheEvictor {
+        boolean evict(File directory) throws IOException;
+    }
+
+    static void cleanTemporaryFiles(File directory, CacheEvictor evictor) throws IOException {
+        File root = cacheRoot(directory);
+        if (root == null) return;
+        File[] entries = root.listFiles();
+        if (entries == null) throw new IOException("无法读取临时缓存目录");
+        for (File entry : entries) {
+            // SimpleCache 用原始绝对路径作锁键；遍历时则仅接受不含链接的规范子路径。
+            if (entry.isDirectory() && !protectedCache(entry) && entry.equals(entry.getCanonicalFile())
+                    && evictor.evict(new File(directory, entry.getName()))) continue;
+            deleteTemporaryEntry(entry);
+        }
+    }
+
+    private static boolean protectedCache(File file) {
+        String name = file.getName();
+        return "catvod_csp".equals(name) || "catvod_jsapi".equals(name) || "offline_downloads".equals(name);
+    }
+
+    // 允许 Android 父路径别名，但拒绝缓存根本身或其下的符号链接（含 API 23）。
+    private static File cacheRoot(File directory) throws IOException {
+        if (directory == null || !directory.isDirectory() || protectedCache(directory)) return null;
+        File parent = directory.getAbsoluteFile().getParentFile();
+        if (parent == null) return null;
+        File expected = new File(parent.getCanonicalFile(), directory.getName());
+        return expected.equals(directory.getCanonicalFile()) ? expected : null;
+    }
+
+    private static boolean deleteTemporaryEntry(File file) throws IOException {
+        if (protectedCache(file) || !file.equals(file.getCanonicalFile())) return false;
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children == null) throw new IOException("无法读取临时缓存子目录");
+            boolean empty = true;
+            for (File child : children) empty &= deleteTemporaryEntry(child);
+            if (!empty) return false;
+        }
+        if (!file.delete() && file.exists()) throw new IOException("无法删除临时缓存项");
+        return true;
     }
 
     public static String getFileName(String filePath) {

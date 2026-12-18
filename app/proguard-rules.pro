@@ -166,14 +166,29 @@
 -keep class jcifs.** { *; }
 -dontwarn jcifs.**
 
-# TVBox 数据模型、CatVod 爬虫契约、DEX 重映射与闭源 P2P/迅雷/QuickJS
+# Gson / 备份使用原字段名；六组 Room 实体与 DAO 都在 cache，data 下含数据库及生成的 _Impl。
 -keep class com.quick.tvbox.bean.** { *; }
+-keep class com.quick.tvbox.cache.** { *; }
+-keep class com.quick.tvbox.data.** extends androidx.room.RoomDatabase { *; }
+
+# 外部 csp.jar 通过宿主 ClassLoader 链接 Spider / SpiderDebug 及内部 CatVod 契约。
 -keep class com.quick.tvbox.catvod.** { *; }
 -keep class com.github.catvod.crawler.* { *; }
 -dontwarn com.android.tools.smali.**
+
+# QuickJS JNI 与 jsapi.jar 依赖原类名。JSObject.bind 反射读取 Function / ContextSetter，
+# 未指定导出名时直接使用 Java 方法名；兼容使用 JSMethod 的绑定。
+-keep class com.quick.tvbox.quickjs.** { *; }
+-keep class com.quick.tvbox.util.js.** { *; }
+-keepclassmembers class * {
+    @com.quick.tvbox.quickjs.wrapper.Function <methods>;
+    @com.quick.tvbox.quickjs.wrapper.ContextSetter <methods>;
+    @com.quick.tvbox.quickjs.wrapper.JSMethod <methods>;
+}
+
+# P2P / 迅雷及其他第三方库
 -keep class com.p2p.** { *; }
 -keep class com.xunlei.downloadlib.** { *; }
--keep class com.quick.tvbox.quickjs.** { *; }
 -keep class com.google.gson.** { *; }
 -keep class com.google.zxing.** { *; }
 
