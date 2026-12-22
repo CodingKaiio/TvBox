@@ -16,9 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,12 +25,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,11 +42,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.quick.tvbox.api.ApiConfig
-import com.quick.tvbox.ui.compose.components.MediaPosterCard
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvFilterChip
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
-import com.quick.tvbox.ui.compose.navigation.NavSessionStore
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.SearchHelper
 import com.quick.tvbox.viewmodel.SearchViewModel
@@ -77,25 +73,16 @@ fun FastSearchScreen(
     val session = remember(config, activeWord, requestId) {
         vm.session(config, activeWord, quick = true, requestId = requestId)
     }
-    val allHits = session.hits
+    val sites = session.results.sites
+    val all = session.results.all
     val pendingCount = session.remaining
     var selectedSourceFilter by rememberSaveable(session) { mutableStateOf("") }
     LaunchedEffect(session) {
         // 导航恢复时 rememberSaveable 可能带回旧订阅的站点筛选，只接受当前缓存中的站点。
-        if (allHits.none { it.sourceKey == selectedSourceFilter }) selectedSourceFilter = ""
+        if (sites.none { it.key == selectedSourceFilter }) selectedSourceFilter = ""
         vm.resumeSearch(session)
     }
-    val sourceCounts by remember(session) {
-        derivedStateOf {
-            allHits.groupingBy { it.sourceKey.orEmpty() }.eachCount()
-        }
-    }
-    val displayedVideos by remember(session) {
-        derivedStateOf {
-            if (selectedSourceFilter.isEmpty()) allHits.toList()
-            else allHits.filter { it.sourceKey == selectedSourceFilter }
-        }
-    }
+    val displayedVideos = sites.firstOrNull { it.key == selectedSourceFilter }?.items ?: all
 
     val isMobile = LocalIsMobile.current
     Column(
@@ -158,7 +145,7 @@ fun FastSearchScreen(
         Spacer(modifier = Modifier.height(10.dp))
 
         @Composable
-        fun FastSearchGrid(columns: Int, modifier: Modifier = Modifier) {
+        fun FastSearchGrid(modifier: Modifier) {
             if (displayedVideos.isEmpty()) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -176,36 +163,15 @@ fun FastSearchScreen(
                     )
                 }
             } else {
-                val spacing = if (isMobile) 10.dp else 12.dp
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    horizontalArrangement = Arrangement.spacedBy(spacing),
-                    verticalArrangement = Arrangement.spacedBy(spacing),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                    modifier = modifier
-                ) {
-                    itemsIndexed(
-                        displayedVideos,
-                        key = { idx, v -> "${v.sourceKey}_${v.id}_$idx" },
-                        contentType = { _, _ -> "poster" }
-                    ) { _, vod ->
-                        val sName = config.getSource(vod.sourceKey)?.name ?: vod.sourceKey
-                        MediaPosterCard(
-                            title = vod.name ?: "",
-                            picUrl = vod.pic,
-                            note = vod.note,
-                            sourceBadge = sName,
-                            onClick = {
-                                NavSessionStore.prepareDetailHint(vod.name, vod.pic)
-                                onNavigateDetail(vod.sourceKey.orEmpty(), vod.id.orEmpty())
-                            }
-                        )
+                key(activeWord, requestId) {
+                    // 切回「全部」或任意站点时恢复各自的滚动位置，不沿用另一组结果的偏移。
+                    rememberSaveableStateHolder().SaveableStateProvider(selectedSourceFilter) {
+                        SearchResultsContent(displayedVideos, config, onNavigateDetail, modifier)
                     }
                 }
             }
         }
 
-        val sourceEntries = sourceCounts.entries.toList()
         if (isMobile) {
             // 手机竖屏版：横向站点筛选胶囊栏 + 3列海报网格
             LazyRow(
@@ -214,22 +180,22 @@ fun FastSearchScreen(
             ) {
                 item(key = "") {
                     TvFilterChip(
-                        text = "全部 (${allHits.size})",
+                        text = "全部 (${all.size})",
                         selected = selectedSourceFilter.isEmpty(),
                         onClick = { selectedSourceFilter = "" }
                     )
                 }
-                items(sourceEntries, key = { it.key }) { (sKey, count) ->
+                items(sites, key = { it.key }) { (sKey, rows) ->
                     val sName = config.getSource(sKey)?.name ?: sKey
                     TvFilterChip(
-                        text = "$sName ($count)",
+                        text = "$sName (${rows.size})",
                         selected = selectedSourceFilter == sKey,
                         onClick = { selectedSourceFilter = sKey }
                     )
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
-            FastSearchGrid(columns = 3, modifier = Modifier.fillMaxSize())
+            FastSearchGrid(modifier = Modifier.fillMaxSize())
         } else {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -251,14 +217,14 @@ fun FastSearchScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "全部站点 (${allHits.size})",
+                                text = "全部站点 (${all.size})",
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
-                    items(sourceEntries, key = { it.key }) { (sKey, count) ->
+                    items(sites, key = { it.key }) { (sKey, rows) ->
                         val sName = config.getSource(sKey)?.name ?: sKey
                         TvFocusableSurface(
                             onClick = { selectedSourceFilter = sKey },
@@ -267,7 +233,7 @@ fun FastSearchScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "$sName ($count)",
+                                text = "$sName (${rows.size})",
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 maxLines = 1,
@@ -277,7 +243,6 @@ fun FastSearchScreen(
                     }
                 }
                 FastSearchGrid(
-                    columns = 4,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()

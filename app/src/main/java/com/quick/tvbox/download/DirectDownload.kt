@@ -50,6 +50,7 @@ internal class DirectDownload(
     private val versionFile = File(part.parentFile, "${part.name}.validator")
     private var lastReport = 0L
     private var lastBytes = 0L
+    private lateinit var concurrency: DownloadConcurrency
 
     private fun rememberVersion(value: String?) {
         if (value != null) versionFile.writeText(value) else versionFile.delete()
@@ -62,12 +63,14 @@ internal class DirectDownload(
         val elapsed = now - lastReport
         if (!initial && elapsed < 600L) return
         val speed = if (initial) 0 else (written - lastBytes) * 1000L / elapsed
+        if (!initial) concurrency.sample(speed)
         lastReport = now
         lastBytes = written
         progress(written, total, speed)
     }
 
     suspend fun transfer(source: RangeSource?, threads: Int): Long {
+        concurrency = DownloadConcurrency(threads)
         val offset = if (part.isFile) part.length() else 0L
         // 旧版 .part 没有版本文件，仍按范围与总长续传；已知版本变化时不能拼接等长的新资源。
         val previous = if (offset > 0 && versionFile.isFile) versionFile.readText() else null
@@ -107,14 +110,17 @@ internal class DirectDownload(
         var written = offset
         FileOutputStream(part, true).use { output ->
             rememberVersion(source.validator)
-            repeat(workers) { if (next < source.total) schedule(ByteArray(blockSize)) }
-            while (pending.isNotEmpty()) {
+            val pool = ArrayDeque<ByteArray>()
+            while (written < source.total) {
+                while (next < source.total && pending.size < concurrency.limit) {
+                    schedule(pool.removeFirstOrNull() ?: ByteArray(blockSize))
+                }
                 val block = pending.removeFirst().await()
                 ensureActive()
                 val size = minOf(source.total - written, block.size.toLong()).toInt()
                 output.write(block, 0, size)
                 written += size
-                if (next < source.total) schedule(block)
+                pool.addLast(block)
                 report(written, source.total)
             }
         }
@@ -127,46 +133,70 @@ internal class DirectDownload(
         val request = base.newBuilder().header("Range", "bytes=$start-${expected.end}").apply {
             source.validator?.let { header("If-Range", it) }
         }.build()
-        for (attempt in 0..2) {
-            coroutineContext.ensureActive()
-            try {
-                client.newCall(request).readOnWorker { response ->
-                    if (response.code() in 500..599) throw IOException("HTTP ${response.code()}")
-                    if (!response.identityEncoding() || response.checkedRange() != expected ||
-                        !response.matchesValidator(source.validator)) throw RangeRejected()
-                    val input = response.body()?.byteStream() ?: throw RangeRejected()
-                    var read = 0
-                    while (read < size) {
-                        val count = input.read(buffer, read, size - read)
-                        if (count < 0) throw EOFException("分片提前结束")
-                        read += count
-                    }
-                    if (input.read() != -1) throw RangeRejected()
+        retryTransfer(concurrency) {
+            client.newCall(request).readOnWorker { response ->
+                if (response.code() == 501) throw RangeRejected()
+                response.checkTransientError()
+                if (!response.identityEncoding() || response.checkedRange() != expected ||
+                    !response.matchesValidator(source.validator)) throw RangeRejected()
+                val input = response.body()?.byteStream() ?: throw RangeRejected()
+                var read = 0
+                while (read < size) {
+                    val count = input.read(buffer, read, minOf(32 * 1024, size - read))
+                    if (count < 0) throw EOFException("分片提前结束")
+                    PlaybackPriority.pace(count)
+                    read += count
                 }
-                return
-            } catch (e: IOException) {
-                coroutineContext.ensureActive()
-                if (attempt == 2) throw RangeRejected()
-                delay(300L * (attempt + 1))
+                if (input.read() != -1) throw RangeRejected()
             }
         }
     }
 
     private suspend fun single(offset: Long, source: RangeSource? = null, validator: String? = source?.validator): Long {
+        var start = offset
+        var version = validator
+        var expected = source?.total ?: knownTotal
+        var failures = 0
+        while (true) {
+            coroutineContext.ensureActive()
+            var opened = false
+            try {
+                singleAttempt(start, expected, version) { total ->
+                    expected = total
+                    opened = true
+                }?.let { return it }
+                // 服务器拒绝续传或版本变化，只允许从头重取，不能拼接两版文件。
+                start = 0L
+                version = null
+                expected = -1L
+            } catch (e: IOException) {
+                coroutineContext.ensureActive()
+                if (failures >= 2) throw e
+                delay(400L shl failures++)
+                // 已经写入的部分保留。首次请求就是强制重下时，不把尚未截断的旧文件当作有效断点。
+                if (opened) {
+                    start = part.length()
+                    version = versionFile.takeIf { it.isFile }?.readText()
+                }
+            }
+        }
+    }
+
+    private suspend fun singleAttempt(offset: Long, expected: Long, validator: String?, onOpen: (Long) -> Unit): Long? {
         val request = if (offset == 0L) base else base.newBuilder().header("Range", "bytes=$offset-").apply {
             validator?.let { header("If-Range", it) }
         }.build()
-        client.newCall(request).execute().use { response ->
-            val total = response.validatedTransferSize(offset, source?.total ?: knownTotal)
-            if (offset > 0 && response.code() in listOf(206, 400, 416, 501) &&
+        return client.newCall(request).readOnWorker { response ->
+            if (offset > 0 && response.code() == 501) return@readOnWorker null
+            response.checkTransientError()
+            val total = response.validatedTransferSize(offset, expected)
+            if (offset > 0 && response.code() in listOf(206, 400, 416) &&
                 (total == null || !response.matchesValidator(validator))) {
-                response.close()
-                coroutineContext.ensureActive()
-                return single(0L)
+                return@readOnWorker null
             }
             checkNotNull(total) { "直链下载响应或范围无效 (HTTP ${response.code()})" }
             coroutineContext.ensureActive()
-            if (response.code() == 416) return total
+            if (response.code() == 416) return@readOnWorker total
             check(response.identityEncoding()) { "直链响应编码不支持断点续传" }
             val append = response.code() == 206 && offset > 0
             if (append) check(part.length() == offset) { "本地断点已变化，请重试" }
@@ -174,20 +204,22 @@ internal class DirectDownload(
             val input = response.body()?.byteStream() ?: error("响应体为空")
             FileOutputStream(part, append).use { output ->
                 rememberVersion(response.validator() ?: if (append) validator else null)
+                onOpen(total)
                 report(written, total, initial = true)
                 val buffer = ByteArray(32 * 1024)
                 while (true) {
                     coroutineContext.ensureActive()
                     val read = input.read(buffer)
                     if (read == -1) break
+                    PlaybackPriority.pace(read)
                     check(total < 0 || read <= total - written) { "直链数据超出声明范围" }
                     output.write(buffer, 0, read)
                     written += read
                     report(written, total)
                 }
             }
-            check(written > 0 && (total < 0 || written == total)) { "直链文件下载不完整" }
-            return written
+            if (written <= 0 || (total >= 0 && written != total)) throw EOFException("直链文件下载不完整")
+            written
         }
     }
 }

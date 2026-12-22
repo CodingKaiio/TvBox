@@ -13,9 +13,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -138,6 +140,8 @@ val TvBoxPalettes: List<TvBoxThemePalette> = listOf(
 
 val LocalTvBoxPalette = staticCompositionLocalOf { TvBoxPalettes[0] }
 val LocalIsMobile = staticCompositionLocalOf { BuildConfig.IS_MOBILE }
+val LocalLowMemoryMode = compositionLocalOf { false }
+internal val LocalSetLowMemoryMode = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
 
 @Composable
 fun TvBoxTheme(
@@ -147,6 +151,9 @@ fun TvBoxTheme(
         mutableIntStateOf(Hawk.get(HawkConfig.THEME_SELECT, 0).coerceIn(0, TvBoxPalettes.lastIndex))
     }
     var wallpaperTick by remember { mutableLongStateOf(0L) }
+    var lowMemoryMode by remember {
+        mutableStateOf(!BuildConfig.IS_MOBILE && Hawk.get(HawkConfig.TV_LOW_MEMORY_MODE, false))
+    }
 
     LaunchedEffect(Unit) {
         AppEventBus.events.collect { event ->
@@ -228,13 +235,17 @@ fun TvBoxTheme(
         CompositionLocalProvider(
             LocalDensity provides adaptiveDensity,
             LocalTvBoxPalette provides palette,
-            LocalIsMobile provides BuildConfig.IS_MOBILE
+            LocalIsMobile provides BuildConfig.IS_MOBILE,
+            LocalLowMemoryMode provides lowMemoryMode,
+            LocalSetLowMemoryMode provides { lowMemoryMode = !BuildConfig.IS_MOBILE && it }
         ) {
             MaterialTheme(
                 colorScheme = colorScheme,
                 typography = typography
             ) {
-                TvBoxWallpaperContainer(wallpaperTick = wallpaperTick) {
+                // 只移除壁纸层，切换时保持导航、当前设置项和遥控器焦点的组合位置。
+                Box(Modifier.fillMaxSize().background(Color(0xFF0F1118))) {
+                    if (!lowMemoryMode) TvBoxWallpaper(wallpaperTick)
                     content()
                 }
             }
@@ -243,10 +254,7 @@ fun TvBoxTheme(
 }
 
 @Composable
-private fun TvBoxWallpaperContainer(
-    wallpaperTick: Long,
-    content: @Composable () -> Unit
-) {
+private fun TvBoxWallpaper(wallpaperTick: Long) {
     val context = LocalContext.current
     val localWpFile = remember(wallpaperTick) {
         File(context.filesDir, "wp").takeIf { it.exists() && it.length() > 0 }
@@ -255,11 +263,7 @@ private fun TvBoxWallpaperContainer(
         ApiConfig.get().wallpaper.orEmpty().trim()
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0F1118))
-    ) {
+    Box(Modifier.fillMaxSize()) {
         if (localWpFile != null) {
             AsyncImage(
                 model = localWpFile,
@@ -299,7 +303,5 @@ private fun TvBoxWallpaperContainer(
                     )
                 )
         )
-
-        content()
     }
 }

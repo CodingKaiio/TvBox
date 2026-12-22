@@ -4,6 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.asImage
@@ -13,19 +16,27 @@ import coil3.fetch.FetchResult
 import coil3.fetch.Fetcher
 import coil3.fetch.ImageFetchResult
 import coil3.fetch.SourceFetchResult
+import coil3.request.ImageRequest
 import coil3.request.Options
 import coil3.request.allowRgb565
 import coil3.request.bitmapConfig
 import coil3.request.crossfade
+import coil3.request.maxBitmapSize
+import coil3.size.Scale
+import coil3.size.Size
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.quick.tvbox.catvod.net.OkHttp
+import com.quick.tvbox.ui.compose.theme.LocalLowMemoryMode
 import com.quick.tvbox.util.DefaultConfig
 import com.quick.tvbox.util.UA
+import kotlinx.coroutines.Dispatchers
 import okhttp3.Request
 import okio.Buffer
 import java.net.URL
 import java.net.URLDecoder
+
+private val LOW_MEMORY_POSTER_SIZE = Size(160, 224)
 
 /**
  * 专为 TVBox 定制的 Coil 3 图片加载引擎：
@@ -34,9 +45,11 @@ import java.net.URLDecoder
  * 3. 支持 data:image/...;base64 内联海报；
  * 4. 默认开启 RGB_565 显存减半优化与无动画直出，消除低配电视盒子列表滚动卡顿。
  */
-data class TvBoxImageUrl(val rawUrl: String)
+data class TvBoxImageUrl(val rawUrl: String, val lowMemoryMode: Boolean = false)
 
 object TvBoxCoilLoader {
+    private val lowMemoryIo by lazy { Dispatchers.IO.limitedParallelism(3) }
+
     @JvmStatic
     fun init(appContext: Context) {
         SingletonImageLoader.setSafe { context ->
@@ -51,7 +64,26 @@ object TvBoxCoilLoader {
         }
     }
 
+    @Composable
     fun wrapModel(url: String?): Any? {
+        val context = LocalContext.current
+        val lowMemoryMode = LocalLowMemoryMode.current
+        return remember(context, url, lowMemoryMode) {
+            val model = imageData(url, lowMemoryMode)
+            if (model == null || !lowMemoryMode) return@remember model
+            // 仅限制解码上限，不放大续看等小缩略图；显示时仍由 AsyncImage 按原布局裁剪。
+            ImageRequest.Builder(context)
+                .data(model)
+                .maxBitmapSize(LOW_MEMORY_POSTER_SIZE)
+                .scale(Scale.FIT)
+                .memoryCacheKeyExtra("tv_low_memory", "true")
+                .fetcherCoroutineContext(lowMemoryIo)
+                .decoderCoroutineContext(lowMemoryIo)
+                .build()
+        }
+    }
+
+    private fun imageData(url: String?, lowMemoryMode: Boolean): Any? {
         if (url.isNullOrBlank()) return null
         val trimmed = url.trim()
         return if (trimmed.startsWith("http://", ignoreCase = true) ||
@@ -60,7 +92,7 @@ object TvBoxCoilLoader {
             trimmed.startsWith("clan://", ignoreCase = true) ||
             trimmed.contains("@")
         ) {
-            TvBoxImageUrl(trimmed)
+            TvBoxImageUrl(trimmed, lowMemoryMode)
         } else {
             trimmed
         }
@@ -81,6 +113,14 @@ private class TvBoxImageFetcher(
             if (commaIndex > 0) {
                 val base64Part = raw.substring(commaIndex + 1)
                 val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+                if (data.lowMemoryMode) {
+                    // 交给 Coil 采样解码，不能先创建原分辨率 Bitmap。
+                    return SourceFetchResult(
+                        source = ImageSource(source = Buffer().write(bytes), fileSystem = options.fileSystem),
+                        mimeType = raw.substring(5, commaIndex).substringBefore(';'),
+                        dataSource = DataSource.MEMORY
+                    )
+                }
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
                 return ImageFetchResult(
                     image = bmp.asImage(),
@@ -146,6 +186,14 @@ private class TvBoxImageFetcher(
         val body = response.body() ?: run {
             response.close()
             return null
+        }
+        if (data.lowMemoryMode) {
+            // 由 Coil 负责关闭响应流，避免先完整读取字节数组再复制到 Buffer。
+            return SourceFetchResult(
+                source = ImageSource(source = body.source(), fileSystem = options.fileSystem),
+                mimeType = body.contentType()?.toString(),
+                dataSource = DataSource.NETWORK
+            )
         }
         val bytes = try {
             body.bytes()

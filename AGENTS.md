@@ -1,23 +1,16 @@
 # AGENTS.md — TVBox AI 模型全局工程手册与同步契约
 
-> **致所有进入本仓库的 AI 模型 / Coding Agent（必读）**：
-> 本文件是 **TVBox 双端同源工程（TV 横屏极光版 + 手机竖屏移动版）** 的最高优先级行动指南与架构真相源（Single Source of Truth）。开始任何编码、排查或重构前，请先通读本文件。
+> 本文件是 TVBox 双端同源工程的主手册。所有开发者和 AI Agent 在编码、排查或重构前必须通读。
 
 ---
 
-## 0. 铁律：代码与本文档强同步契约（Mandatory Doc-Code Sync Rule）
+## 0. 铁律：代码与本文档强同步
 
-**任何模型或开发者在本项目中完成代码修改后，在结束任务或提交代码前，必须检查并同步更新本文件 `AGENTS.md`（若涉及深层架构图变更，同步更新 `ARCHITECTURE.md`），确保文档与代码 100% 实时对应！**
+**任何代码修改均须在任务结束或提交前检查并同步更新 `AGENTS.md`；涉及深层架构时同步更新 `ARCHITECTURE.md`。**
 
-### 触发同步更新的场景清单（只要命中任一项，必须改本文档）：
-1. **文件/目录变动**：新增、删除、重命名或移动了 Screen、Component、Engine、DAO、Service、工具类或模块。
-2. **路由与页面变动**：修改了 `AppRoutes.kt`、`AppNavHost.kt` 导航栈、手机底栏 Tab 或横竖屏切换策略。
-3. **数据库结构变动**：新增/修改了 Room `@Entity` / `@Dao`，或递增了 `AppDataBase.java` 的 `version`（当前为 **`v4`**）。
-4. **构建与包名变动**：修改了 `app/build.gradle` 中的 `productFlavors`、SDK 版本、依赖库、`.so` 编译参数或产物命名规则。
-5. **核心链路变动**：修改了爬虫加载（`JarLoader` / `JsLoader` / `:quickjs`）、播放解析（`PlayUrlResolver` / `ExoPlayerEngine`）、离线下载（`OfflineDownloadManager`）或局域网服务（`9978` / `12345` 端口）。
-6. **新踩坑与红线沉淀**：修复了具有普适警示意义的兼容性崩溃（如 JNI、DEX 类加载、Android 高版本权限限制），必须补充到下方「第 2 节：架构与兼容性红线」。
+必须同步的变动：文件或模块增删、改名与移动；路由、底栏及旋转；Room 实体、DAO 与版本；构建变体、包名、SDK、依赖、原生参数及产物；爬虫、播放、下载、局域网服务。JNI、DEX、权限等通用兼容性崩溃修复须补充至第 2 节。
 
-> **体积约束**：保持 `AGENTS.md` 总大小 **< 22 KB**，确保各类 AI Agent 的 `always_on` 规则加载器能将全文完整注入上下文而不发生截断。
+> **体积约束**：`AGENTS.md` 必须 **< 22 KB**，避免规则加载器截断。
 
 ---
 
@@ -89,10 +82,9 @@ adb shell am start -n com.quick.tvbox/com.quick.tvbox.MainActivity
 ## 3. 代码目录与核心文件全景地图
 
 ```text
-/Volumes/Vault/TvBox
-├── AGENTS.md                         # [本文档] AI 模型必读工程手册与强同步契约
-├── CLAUDE.md                         # Claude Code 自动引导入口（指向 AGENTS.md）
-├── ARCHITECTURE.md                   # 架构拓扑图与子系统技术方案详述
+TvBox/
+├── AGENTS.md / CLAUDE.md             # 工程手册及引导入口
+├── ARCHITECTURE.md                   # 架构拓扑与子系统方案
 ├── app/build.gradle                  # mode(tv/mobile) × abi(arm64/armeabi) 构建变体与依赖定义
 ├── quickjs/                          # QuickJS 2021-03-27 C/C++ 原生源码模块 (com.quick.tvbox.quickjs.**)
 ├── xwalk/                            # XWalkView 扩展嗅探模块
@@ -114,11 +106,14 @@ adb shell am start -n com.quick.tvbox/com.quick.tvbox.MainActivity
         │   ├── AppDataManager.java   # 数据库单例、MIGRATION_1_2..3_4、独立备份快照库
         │   ├── LocalBackup.kt        # 备份校验和事务恢复；保留本机缓存与下载，不关闭正在使用的 Room
         │   ├── DownloadTaskEntity.kt # 离线下载任务实体 (vod_download 表：直链/HLS 状态、字节数、分片进度、请求头、本地路径)
-        │   ├── DownloadTaskDao.kt    # 离线下载响应式 Flow DAO
+        │   ├── DownloadTaskDao.kt / CacheDao.java # 下载 Flow、删除行数、批查已看
         │   └── RoomDataManger.java   # 观看历史 (VodRecord)、收藏 (VodCollect)、网盘 (StorageDrive) 业务封装
         ├── download/                 # 离线缓存下载引擎
         │   ├── DownloadTransfer.kt   # 探测限 1 KiB，索引限 4 MiB；校验 206/416、文件转正及离线分片完整性
         │   ├── DirectDownload.kt     # Range 并发、顺序写入连续断点，版本/范围异常回退单路
+        │   ├── DownloadPolicy.kt     # 播放优先、限速和动态并发；短读及临时网络故障最多重试2次
+        │   ├── OfflineFiles.kt       # 限定任务目录、拒绝链接、确认删除
+        │   ├── EpisodeHistory.kt     # 续播键和独立完播标记，兼容在线/本地
         │   ├── OfflineDownloadManager.kt    # 无头解析/鉴权刷新；最多2任务，每集1–8路（默认4）；HLS选流、去广告、KEY/MAP、分片续传
         │   └── DownloadForegroundService.kt # Android 前台通知服务 (dataSync)，实时显示网速与进度，空闲自动销毁
         ├── event/
@@ -143,26 +138,29 @@ adb shell am start -n com.quick.tvbox/com.quick.tvbox.MainActivity
         ├── viewmodel/
         │   ├── SubscriptionViewModel.kt # 导航宿主共享的点播换源、加载/取消/错误、历史与选站状态
         │   ├── SourceViewModel.java      # 站点分类/列表/详情调度、搜索数据解析
-        │   ├── SearchViewModel.kt / SiteSearch.kt # 导航条目搜索状态、按请求并发和超时控制
+        │   ├── SearchViewModel.kt / SiteSearch.kt / SearchResults.kt # 搜索会话、限流、跨站聚合
         │   ├── SubtitleViewModel.java    # 在线字幕搜索 ViewModel
         │   └── drive/                    # 本地存储、WebDAV、Alist v2/v3 网盘目录浏览 ViewModel
         └── ui/compose/
-            ├── theme/TvBoxTheme.kt       # 7 套动态主题配色、壁纸遮罩、LocalIsMobile 提供者、TV 等比密度 / Mobile 原生密度引擎
+            ├── theme/TvBoxTheme.kt       # 7 套主题、壁纸、双端密度；TV 低配置模式关闭壁纸和缩放，保留焦点，Coil 小图限并发
             ├── components/TvBoxComponents.kt # TvFocusableSurface、TvActionButton、TvChannelTab、TvFilterChip、MediaPosterCard、TvAdaptiveDialog（居中/选集侧栏或底栏）、QrCodeImage
             ├── dialogs/ComposeFileChooserDialog.kt # 纯 Compose 本地文件/目录选择器，IO 异步列目录
             ├── dialogs/SourceDialogs.kt # 双端地址输入、系统文档/本地目录选择、扫码、点播历史及加载反馈
             ├── image/TvBoxCoilLoader.kt  # 支持 DoH、@Referer/@Headers 防盗链、Base64 图片与 RGB_565 限流的 Coil 3 加载器
             ├── navigation/
             │   ├── AppRoutes.kt          # 路由及 NavSessionStore（VodInfo、直链参数、详情预热标题海报）
-            │   └── AppNavHost.kt         # 全局导航宿主 + 手机版状态栏安全区 & 底部 5-Tab 导航栏（首页/搜索/直播/缓存/我的）
+            │   └── AppNavHost.kt         # 手机一级页 5 Tab；详情进缓存为二级页。非首页用 page，内部返回优先，手势提交才退栈
             └── screens/                  # 全量 Compose 业务页面
-                ├── HomeScreen.kt         # 手机横滑精选/TV 焦点片单、续看、推荐/热播/历史及 3/5 列海报
+                ├── HomeScreen.kt / HomeBrowseViewModel.kt # 单站分页、筛选、目录、位置与焦点记忆；换配置或刷新失效
                 ├── DetailScreen.kt       # 小窗/全屏、14s 超时与换源、横滑/选集墙、批量缓存
                 ├── VodPlayScreen.kt      # 独立全屏与小窗共用 VodPlaybackSession / EpisodeRequest
+                ├── NextEpisodePreload.kt # 片尾缓冲足时预读本地；空闲非计费网络仅同域直链预热，不解析或切源
                 ├── LivePlayScreen.kt     # 电视直播页（自动横屏沉浸、三栏分组/频道/EPG 抽屉、遥控器上下换台与数字键选台）
                 ├── SearchScreen.kt       # 历史与热播词、聚搜（TV 6×6 键盘+4列结果；手机3列）
                 ├── FastSearchScreen.kt   # 按站点分栏快速聚搜页
-                ├── DownloadScreen.kt     # 缓存、下载队列、批量选集
+                ├── SearchResultsContent.kt # 普通与快速搜索共用，聚合同片后手动选源，失败不自动换站
+                ├── DownloadScreen.kt / CompletedDownloads.kt # 下载队列、已看和跨剧批量删除
+                ├── DownloadFilesDialog.kt / DownloadPresentation.kt # 目录浏览、路径复制和剩余时间估算
                 ├── DownloadThreadSettings.kt # 设置与缓存页共用；任务启动/恢复读 Hawk
                 ├── OfflinePlaylist.kt    # 同站同片同线路按原序离线连播，前后集跳过缺损
                 ├── MobileMineScreen.kt   # 我的：历史/收藏/缓存、续看、订阅/网盘/推送/设置
@@ -182,10 +180,11 @@ adb shell am start -n com.quick.tvbox/com.quick.tvbox.MainActivity
 2. **搜索、详情与会话隔离**：
    普通、快速和详情换源共用 `searchSites`，5 并发、单站 12 秒、含排队 30 秒。只取消本批请求，禁止全局 `stopAll`。按配置、关键词、勾选站点及请求序号隔离；显式全不选不等于未设置。`getDetail` 用独立 LiveData 兼作请求标记；爬虫单次 12 秒、快速失败重试一次；3 秒提示换源、14 秒 UI 超时，切换和退出时撤销旧请求，读 Room 后复核代次。
    点播先在 IO 按 `buildTaskId(站点,影片,线路,原下标)` 查 Room，核验完成态、文件及 HLS 分片/KEY/MAP。命中直接内播 `file://`，沿用在线进度，不动代理；缺失或异常回退原解析。切集/离页撤销旧查询并核对所有者与代次。
-   进度只归已装入、READY 且已定位的媒体；每 3 秒及暂停、切换、离页时串行 IO。下载页按路径续播；片尾与播完只处理一次。下载解析不写播放代理或停 P2P；队列串行调度，删剧仅删确认快照内的已完成项，目标缺失不可误播首集。
+   进度只归已装入、READY 且已定位的媒体；每 3 秒及暂停、切换、离页时串行 IO。下载页按路径续播；片尾与播完只处理一次。目标缺失不可误播首集。
+   下载解析不写播放代理或停 P2P。缓冲不足撤销下载自己的请求并排队，播放稳定时单路限速。删除须锁定 ID、复核状态与确认快照、等写入退出，清理并核实目录消失后才删记录；在播、存储异常或失败保留记录。
    备份与恢复均在 IO 执行，先校验私有副本再事务导入，禁止外部数据库覆盖本机库。恢复成功重建任务栈而非杀进程；`MainActivity` 按实例标记保护新页面播放器及远控服务。
 3. **手机竖屏与全屏视频动态旋转约定**：
-   凡是进入全屏视频态（`VodPlayScreen`、`LivePlayScreen`、`DetailScreen` 的 `isFullscreen == true`），必须通过 `DisposableEffect` / `LaunchedEffect` 调用 `MainActivity.setLandscapeFullscreen(activity, true)`，并在退出/销毁时调用 `setLandscapeFullscreen(activity, false)` 恢复手机竖屏与系统状态栏。
+   点播、直播或详情全屏通过 `DisposableEffect` / `LaunchedEffect` 调用 `MainActivity.setLandscapeFullscreen(activity, true)`，退出或销毁传 `false` 恢复竖屏与系统栏。手势避开系统边缘，锁屏时返回先解锁。
 4. **双模 UI 交互编写规范**：
    - 所有可点击元素优先使用 `TvFocusableSurface`、`TvActionButton`、`TvChannelTab`、`TvFilterChip` 或 `MediaPosterCard`，确保 TV 端遥控器方向键（D-Pad）焦点可见、GPU 缩放流畅不重排，同时手机触屏点击无焦点粘滞。
    - 新增弹窗一律使用 `TvAdaptiveDialog`，其内部已自动根据屏幕宽高做防溢出钳制（兼容手机 360dp 窄竖屏与 TV 宽屏）。

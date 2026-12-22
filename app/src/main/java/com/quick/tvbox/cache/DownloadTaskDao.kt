@@ -91,11 +91,5 @@ interface DownloadTaskDao {
     fun resetInFlightToPaused(updatedAt: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM vod_download WHERE taskId = :taskId")
-    fun deleteById(taskId: String)
-
-    @Query("DELETE FROM vod_download WHERE sourceKey = :sourceKey AND vodId = :vodId")
-    fun deleteByVod(sourceKey: String, vodId: String)
-
-    @Query("DELETE FROM vod_download")
-    fun deleteAll()
+    fun deleteById(taskId: String): Int
 }

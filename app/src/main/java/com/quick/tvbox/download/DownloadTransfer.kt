@@ -1,14 +1,18 @@
 package com.quick.tvbox.download
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.supervisorScope
 import okhttp3.Call
 import okhttp3.Response
 import java.io.File
-import java.util.concurrent.atomic.AtomicInteger
+import java.io.IOException
+import kotlin.coroutines.coroutineContext
 
 private const val PROBE_BYTES = 1024L
 private const val MAX_PLAYLIST_BYTES = 4L * 1024 * 1024
@@ -19,25 +23,56 @@ private val playlistUri = Regex("""URI="([^"]+)"""")
 internal val DOWNLOAD_THREAD_RANGE = 1..8
 internal const val DEFAULT_DOWNLOAD_THREADS = 4
 
-/** 按视频限制工作协程数，避免长清单为每个分片都创建一个等待中的协程。 */
-internal suspend fun <T> List<T>.downloadConcurrently(threads: Int, transfer: suspend (T) -> Unit) = coroutineScope {
-    val next = AtomicInteger()
-    repeat(minOf(size, threads.coerceIn(DOWNLOAD_THREAD_RANGE))) {
-        launch(Dispatchers.IO) {
-            while (true) {
-                ensureActive()
-                val i = next.getAndIncrement()
-                if (i >= size) break
-                transfer(this@downloadConcurrently[i])
-            }
+/** 滑动窗口只为即将请求的分片创建协程。降并发时让已在途分片自然结束。 */
+internal suspend fun <T> List<T>.downloadConcurrently(
+    threads: Int,
+    concurrency: DownloadConcurrency = DownloadConcurrency(threads),
+    transfer: suspend (T) -> Unit
+) = coroutineScope {
+    val done = Channel<Throwable?>(DOWNLOAD_THREAD_RANGE.last)
+    var next = 0
+    var active = 0
+    while (next < size || active > 0) {
+        ensureActive()
+        while (next < size && active < concurrency.limit) {
+            val item = this@downloadConcurrently[next++]
+            active++
+            // 子协程自行取消时不会取消父协程，也必须归还窗口并通知调用方。
+            launch(Dispatchers.IO) { transfer(item) }.invokeOnCompletion { done.trySend(it) }
         }
+        done.receive()?.let { throw it }
+        active--
     }
 }
 
-/** 只在 IO worker 使用。暂停、删除或兄弟分片失败时立即中断阻塞中的连接/读取。 */
-internal suspend fun <T> Call.readOnWorker(read: (Response) -> T): T = suspendCancellableCoroutine { cont ->
-    cont.invokeOnCancellation { cancel() }
-    cont.resumeWith(runCatching { execute().use(read) })
+/** 取消时先打断阻塞的网络调用；结构化并发保证返回前读写者已退出，才能安全清理临时文件。 */
+internal suspend fun <T> Call.readOnWorker(read: suspend (Response) -> T): T = supervisorScope {
+    // cancel() 会让阻塞读取抛 IOException；已取消的请求不应把该异常传播给其它分片或触发重试。
+    val worker = async(Dispatchers.IO) { execute().use { read(it) } }
+    try {
+        worker.await()
+    } finally {
+        if (!worker.isCompleted) this@readOnWorker.cancel()
+    }
+}
+
+internal fun Response.checkTransientError() {
+    if (code() == 408 || code() == 429 || code() in 500..599) throw IOException("HTTP ${code()}")
+}
+
+internal suspend fun <T> retryTransfer(concurrency: DownloadConcurrency? = null, action: suspend () -> T): T {
+    var failures = 0
+    while (true) {
+        coroutineContext.ensureActive()
+        try {
+            return action()
+        } catch (e: IOException) {
+            coroutineContext.ensureActive()
+            concurrency?.failed()
+            if (failures >= 2) throw e
+            delay(400L shl failures++)
+        }
+    }
 }
 
 /** 即使服务器忽略 Range 并返回整部视频，也只预读前缀。206 只能辅助识别，不能复用为完整索引。 */

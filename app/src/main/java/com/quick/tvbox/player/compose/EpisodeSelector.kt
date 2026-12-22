@@ -16,6 +16,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -69,22 +71,26 @@ internal fun EpisodePickerDialog(
     vodInfo: VodInfo, playingFlag: String, playingIndex: Int,
     onReverseOrder: (Boolean) -> Unit, onSelect: (String, Int) -> Unit, onDismiss: () -> Unit,
     downloads: List<DownloadTaskEntity>,
-    initialFlag: String = playingFlag, hasPlayback: Boolean = true
+    initialFlag: String = playingFlag, hasPlayback: Boolean = true,
+    detailState: SaveableStateHolder? = null, onBrowseFlag: (String) -> Unit = {}
 ) {
     // 浏览线路和分组不切流。自动连播时更新正在播放的标记，不能把旧的集号写回播放器。
     var flag by remember(vodInfo) { mutableStateOf(initialFlag) }
     var reverse by remember(vodInfo) { mutableStateOf(vodInfo.reverseSort) }
     val count = vodInfo.seriesMap?.get(flag)?.size ?: 0
-    TvAdaptiveDialog(title = "选集  ·  共 $count 集", width = 424.dp, playerPanel = true, onDismiss = onDismiss) {
+    @Composable fun panel() {
         EpisodeSelector(
             vodInfo, playingFlag, playingIndex, flag, reverse, hasPlayback, downloads,
-            onBrowse = { flag = it },
+            onBrowse = { flag = it; onBrowseFlag(it) },
             onReverse = { reverse = it; onReverseOrder(it) },
             onSelect = { target, index ->
                 onDismiss()
                 if (!hasPlayback || target != playingFlag || index != playingIndex) onSelect(target, index)
             }
         )
+    }
+    TvAdaptiveDialog(title = "选集  ·  共 $count 集", width = 424.dp, playerPanel = true, onDismiss = onDismiss) {
+        if (detailState == null) panel() else detailState.SaveableStateProvider("picker") { panel() }
     }
 }
 
@@ -108,12 +114,14 @@ internal fun EpisodeSelector(
     }
     val order = remember(episodes.size, reverse) { EpisodeOrder(episodes.size, reverse) }
     val current = if (flag == playingFlag) playingIndex else -1
-    var group by remember(flag, current, order) { mutableIntStateOf(order.groupFor(current)) }
+    // 只有线路、集号或排序真的变化时才重新定位；返回详情不再用 LaunchedEffect 覆盖已恢复的滚动。
+    var group by key(flag, current, episodes.size, reverse) {
+        rememberSaveable { mutableIntStateOf(order.groupFor(current)) }
+    }
     val playingName = info.seriesMap?.get(playingFlag)?.getOrNull(playingIndex)?.name.orEmpty()
 
     @Composable fun lines(modifier: Modifier) {
-        val state = rememberLazyListState()
-        LaunchedEffect(flag) { state.scrollToItem(flags.indexOf(flag).coerceAtLeast(0)) }
+        val state = key(flag) { rememberLazyListState(flags.indexOf(flag).coerceAtLeast(0)) }
         LazyRow(modifier, state = state, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(flags, key = { it }) { name ->
                 TvFilterChip(name.ifBlank { "默认线路" }, name == flag, { onBrowse(name) }, Modifier.widthIn(max = 168.dp))
@@ -147,10 +155,9 @@ internal fun EpisodeSelector(
         }
 
         if (strip) {
-            val state = rememberLazyListState()
-            LaunchedEffect(flag, current, order) {
+            val state = key(flag, current, episodes.size, reverse) {
                 val position = if (current in episodes.indices) order.positionOf(current) else 0
-                state.scrollToItem((position - 1).coerceAtLeast(0))
+                rememberLazyListState((position - 1).coerceAtLeast(0))
             }
             LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(episodes.size) { position ->
@@ -159,8 +166,9 @@ internal fun EpisodeSelector(
             }
         } else {
             if (order.groups > 1) {
-                val state = rememberLazyListState()
-                LaunchedEffect(order, group) { state.scrollToItem((order.groupAt(group) - 1).coerceAtLeast(0)) }
+                val state = key(flag, episodes.size, reverse, group) {
+                    rememberLazyListState((order.groupAt(group) - 1).coerceAtLeast(0))
+                }
                 LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(order.groups) { position ->
                         val g = order.groupAt(position)
@@ -179,10 +187,9 @@ internal fun EpisodeSelector(
                     maxWidth < 300.dp -> 3
                     else -> 4
                 }
-                val grid = rememberLazyGridState()
                 val target = indices.indexOf(current).coerceAtLeast(0)
-                LaunchedEffect(indices, flag, target, columns) {
-                    grid.scrollToItem(target / columns * columns)
+                val grid = key(flag, episodes.size, reverse, group, target, columns) {
+                    rememberLazyGridState(target / columns * columns)
                 }
                 LazyVerticalGrid(columns = GridCells.Fixed(columns), state = grid,
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),

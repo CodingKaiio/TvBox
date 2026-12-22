@@ -18,12 +18,17 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BrightnessHigh
@@ -57,6 +62,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -73,6 +79,7 @@ import com.quick.tvbox.subtitle.SubtitleFinder
 import com.quick.tvbox.subtitle.SubtitleLoadSuccessResult
 import com.quick.tvbox.subtitle.SubtitleLoader
 import com.quick.tvbox.subtitle.model.Subtitle
+import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.FileUtils
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.HawkUtils
@@ -87,6 +94,7 @@ import master.flame.danmaku.ui.widget.DanmakuView
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private enum class GestureHudMode {
     NONE, BRIGHTNESS, VOLUME, SEEK, BOOST_2X
@@ -105,6 +113,7 @@ internal fun ComposeVideoPlayer(
     engine: ExoPlayerEngine,
     modifier: Modifier = Modifier,
     enableTouchGestures: Boolean = true,
+    preview: Boolean = false,
     externalSubtitlePath: String = "",
     subtitleCacheKey: String = "",
     subtitleTextSizeSp: Int = Hawk.get(HawkConfig.SUBTITLE_TEXT_SIZE, 28),
@@ -120,22 +129,30 @@ internal fun ComposeVideoPlayer(
     val singleTap by rememberUpdatedState(onSingleTap)
     val doubleTap by rememberUpdatedState(onDoubleTap)
     val useTextureView = remember { Hawk.get(HawkConfig.PLAY_RENDER, 0) == 0 }
+    val generation = uiState.mediaGeneration
+    val touchEnabled = enableTouchGestures && transport?.touchLocked != true && LocalWindowInfo.current.isWindowFocused
 
     // 触屏手势浮层状态（仅局部重组，不影响视频帧渲染）
-    var hudMode by remember(transport) { mutableStateOf(GestureHudMode.NONE) }
+    var hudMode by remember(generation, touchEnabled) { mutableStateOf(GestureHudMode.NONE) }
     var hudPercent by remember { mutableFloatStateOf(0f) }
     var hudSeekTargetMs by remember { mutableLongStateOf(0L) }
     var hudSeekDeltaMs by remember { mutableLongStateOf(0L) }
 
-    BoxWithConstraints(
-        modifier = modifier
-            .background(Color.Black)
-            .clipToBounds()
-            .then(
-                if (enableTouchGestures) {
-                    Modifier
+    // 只缩小触摸命中区，不缩放视频。以最初按下位置判定，边缘起手后移入画面也不接管手势。
+    val touchInsets = if (LocalIsMobile.current) {
+        val edges = WindowInsets.systemGestures
+        Modifier.windowInsetsPadding(if (preview) edges.only(WindowInsetsSides.Horizontal) else edges)
+    } else Modifier
+    val touchLayer: @Composable () -> Unit = {
+        if (touchEnabled) {
+            DisposableEffect(transport, generation) {
+                onDispose { transport?.draggingVideo = false }
+            }
+            Box(
+                modifier = Modifier.fillMaxSize()
+                        .then(touchInsets)
                         .then(if (transport != null) Modifier.scanOnHold(transport) else Modifier)
-                        .pointerInput(transport) {
+                        .pointerInput(transport, generation) {
                             detectTapGestures(
                                 onTap = { singleTap() },
                                 onDoubleTap = { point ->
@@ -151,15 +168,18 @@ internal fun ComposeVideoPlayer(
                                     hudMode = GestureHudMode.BOOST_2X
                                 },
                                 onPress = {
-                                    tryAwaitRelease()
-                                    if (hudMode == GestureHudMode.BOOST_2X) {
-                                        engine.setTempSpeedBoost(false)
-                                        hudMode = GestureHudMode.NONE
+                                    try {
+                                        tryAwaitRelease()
+                                    } finally {
+                                        if (hudMode == GestureHudMode.BOOST_2X && engine.uiState.value.mediaGeneration == generation) {
+                                            engine.setTempSpeedBoost(false)
+                                            hudMode = GestureHudMode.NONE
+                                        }
                                     }
                                 }
                             )
                         }
-                        .pointerInput(transport) {
+                        .pointerInput(transport, generation) {
                             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                             var dragStartOffset = Offset.Zero
@@ -184,9 +204,21 @@ internal fun ComposeVideoPlayer(
                                     startBrightness = if (winBright in 0f..1f) winBright else 0.5f
                                 },
                                 onDragEnd = {
-                                    if (hudMode == GestureHudMode.SEEK && engine.getDuration() > 0 && transport?.canSeek != false) {
-                                        engine.seekTo(hudSeekTargetMs)
-                                        transport?.show()
+                                    // 拖动只更新 HUD；系统接管、手势取消、切集时均不写入播放器或系统设置。
+                                    if (engine.uiState.value.mediaGeneration == generation && transport?.touchLocked != true) {
+                                        when (hudMode) {
+                                            GestureHudMode.SEEK -> if (engine.getDuration() > 0 && transport?.canSeek != false) {
+                                                engine.seekTo(hudSeekTargetMs)
+                                                transport?.show()
+                                            }
+                                            GestureHudMode.BRIGHTNESS -> (context as? Activity)?.window?.let { win ->
+                                                win.attributes = win.attributes.apply { screenBrightness = hudPercent }
+                                            }
+                                            GestureHudMode.VOLUME -> audioManager.setStreamVolume(
+                                                AudioManager.STREAM_MUSIC, (hudPercent * maxVol).roundToInt(), 0
+                                            )
+                                            else -> Unit
+                                        }
                                     }
                                     transport?.draggingVideo = false
                                     axisLocked = 0
@@ -222,32 +254,21 @@ internal fun ComposeVideoPlayer(
                                     } else if (axisLocked == 2) {
                                         val ratio = -totalDy / (h * 0.75f)
                                         if (dragStartOffset.x < w * 0.5f) {
-                                            val newBright = (startBrightness + ratio).coerceIn(0.02f, 1.0f)
-                                            (context as? Activity)?.window?.let { win ->
-                                                val lp = win.attributes
-                                                lp.screenBrightness = newBright
-                                                win.attributes = lp
-                                            }
-                                            hudPercent = newBright
+                                            hudPercent = (startBrightness + ratio).coerceIn(0.02f, 1.0f)
                                             hudMode = GestureHudMode.BRIGHTNESS
                                         } else {
-                                            val newVolFloat = (startVolume + ratio * maxVol).coerceIn(0f, maxVol.toFloat())
-                                            audioManager.setStreamVolume(
-                                                AudioManager.STREAM_MUSIC,
-                                                newVolFloat.toInt(),
-                                                0
-                                            )
-                                            hudPercent = (newVolFloat / maxVol).coerceIn(0f, 1f)
+                                            hudPercent = (startVolume / maxVol + ratio).coerceIn(0f, 1f)
                                             hudMode = GestureHudMode.VOLUME
                                         }
                                     }
                                 }
                             )
                         }
-                } else {
-                    Modifier
-                }
-            ),
+            )
+        }
+    }
+    BoxWithConstraints(
+        modifier = modifier.background(Color.Black).clipToBounds(),
         contentAlignment = Alignment.Center
     ) {
         val containerW = maxWidth
@@ -330,6 +351,7 @@ internal fun ComposeVideoPlayer(
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 36.dp, vertical = 28.dp)
         )
+        touchLayer()
 
         // 4. 解析中 / 缓冲中 / 错误状态提示浮层
         if (uiState.isResolving || (uiState.isBuffering && transport?.direction == null)) {
@@ -417,7 +439,7 @@ internal fun ComposeVideoPlayer(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "${if (isBright) "亮度" else "音量"} ${(hudPercent * 100).toInt()}%",
+                            text = "${if (isBright) "亮度" else "音量"} ${(hudPercent * 100).roundToInt()}% · 松手应用",
                             color = Color.White,
                             fontSize = 13.sp
                         )

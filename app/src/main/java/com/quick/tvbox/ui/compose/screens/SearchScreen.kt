@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,20 +70,17 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.orhanobut.hawk.Hawk
 import com.quick.tvbox.api.ApiConfig
-import com.quick.tvbox.bean.Movie
 import com.quick.tvbox.cache.SearchHistory
 import com.quick.tvbox.data.AppDataManager
 import com.quick.tvbox.event.AppEvent
 import com.quick.tvbox.event.AppEventBus
 import com.quick.tvbox.event.ServerEvent
 import com.quick.tvbox.server.ControlManager
-import com.quick.tvbox.ui.compose.components.MediaPosterCard
 import com.quick.tvbox.ui.compose.components.QrCodeImage
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
 import com.quick.tvbox.ui.compose.components.TvFilterChip
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
-import com.quick.tvbox.ui.compose.navigation.NavSessionStore
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.SearchHelper
@@ -132,7 +130,7 @@ fun SearchScreen(
     val session = remember(config, activeSearchedWord, requestId) {
         vm.session(config, activeSearchedWord, quick = false, requestId = requestId)
     }
-    val searchResults = session.hits
+    val searchResults = session.results.all
     val pendingSiteCount = session.remaining
     LaunchedEffect(session) { vm.resumeSearch(session) }
 
@@ -156,11 +154,6 @@ fun SearchScreen(
         query = value
         keyboardWord = value.takeIf { autoSearch && it.isNotBlank() }
         if (value.isBlank()) activeSearchedWord = ""
-    }
-
-    fun openDetailFromSearch(vod: Movie.Video) {
-        NavSessionStore.prepareDetailHint(vod.name, vod.pic)
-        onNavigateDetail(vod.sourceKey.orEmpty(), vod.id.orEmpty())
     }
 
     fun triggerSearch(word: String) {
@@ -309,64 +302,9 @@ fun SearchScreen(
                     fontSize = 15.sp
                 )
             }
-        } else if (isPosterView) {
-            val spacing = if (isMobile) 10.dp else 12.dp
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(if (isMobile) 3 else 4),
-                horizontalArrangement = Arrangement.spacedBy(spacing),
-                verticalArrangement = Arrangement.spacedBy(spacing),
-                contentPadding = PaddingValues(bottom = 16.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                itemsIndexed(
-                    searchResults,
-                    key = { idx, v -> "${v.sourceKey}_${v.id}_$idx" },
-                    contentType = { _, _ -> "poster" }
-                ) { _, vod ->
-                    val sName = config.getSource(vod.sourceKey)?.name ?: vod.sourceKey
-                    MediaPosterCard(
-                        title = vod.name ?: "",
-                        picUrl = vod.pic,
-                        note = vod.note,
-                        sourceBadge = sName,
-                        onClick = { openDetailFromSearch(vod) }
-                    )
-                }
-            }
         } else {
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(
-                    searchResults,
-                    key = { "${it.sourceKey}_${it.id}_${it.hashCode()}" }
-                ) { vod ->
-                    val sName = config.getSource(vod.sourceKey)?.name ?: vod.sourceKey
-                    TvFocusableSurface(
-                        onClick = { openDetailFromSearch(vod) },
-                        focusScale = 1.01f,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = vod.name.orEmpty(),
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = listOfNotNull(sName, vod.note).filter { it.isNotBlank() }.joinToString(" · "),
-                                color = Color(0xBBFFFFFF), fontSize = 12.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+            key(activeSearchedWord, requestId) {
+                SearchResultsContent(searchResults, config, onNavigateDetail, Modifier.fillMaxSize(), posters = isPosterView)
             }
         }
     }

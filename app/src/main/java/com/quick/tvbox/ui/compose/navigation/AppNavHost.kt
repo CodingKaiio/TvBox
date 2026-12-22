@@ -1,5 +1,6 @@
 package com.quick.tvbox.ui.compose.navigation
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.background
@@ -44,7 +45,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NamedNavArgument
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -135,7 +139,9 @@ fun AppNavHost(
     val currentQueryArg = navBackStackEntry?.arguments?.getString("query").orEmpty()
 
     val isFullscreenVideoRoute = currentRoute == AppRoutes.VOD_PLAY || currentRoute == AppRoutes.LIVE
-    val showMobileBottomBar = isMobile && (
+    // 详情或通知打开的缓存中心是二级页，不把「搜索 → 详情 → 缓存」整串保存到搜索 Tab。
+    val isRootTab = currentRoute == AppRoutes.HOME || navController.previousBackStackEntry?.destination?.route == AppRoutes.HOME
+    val showMobileBottomBar = isMobile && isRootTab && (
         currentRoute == AppRoutes.HOME ||
             (currentRoute == AppRoutes.SEARCH && currentQueryArg.isEmpty()) ||
             currentRoute == AppRoutes.DOWNLOADS ||
@@ -156,6 +162,24 @@ fun AppNavHost(
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    // 各页共用底层壁纸。即使转场为 None，NavHost 的预测返回也会在侧滑时同时绘制两个透明页面。
+    // 先注册页面级兜底，再组合内容：仅提交时退栈，播放器、抽屉和目录等内部返回仍优先。
+    fun NavGraphBuilder.page(
+        route: String,
+        arguments: List<NamedNavArgument> = emptyList(),
+        content: @Composable (NavBackStackEntry, onBack: () -> Unit) -> Unit
+    ) {
+        composable(route = route, arguments = arguments) { entry ->
+            val back: () -> Unit = {
+                if (navController.currentBackStackEntry === entry && navController.previousBackStackEntry != null) {
+                    navController.popBackStack()
+                }
+            }
+            if (isMobile) BackHandler(onBack = back)
+            content(entry, back)
         }
     }
 
@@ -234,13 +258,13 @@ fun AppNavHost(
                     )
                 }
 
-                composable(
+                page(
                     route = AppRoutes.DETAIL,
                     arguments = listOf(
                         navArgument("sourceKey") { type = NavType.StringType; defaultValue = "" },
                         navArgument("vodId") { type = NavType.StringType; defaultValue = "" }
                     )
-                ) { backStackEntry ->
+                ) { backStackEntry, back ->
                     val sk = backStackEntry.arguments?.getString("sourceKey").orEmpty()
                     val id = backStackEntry.arguments?.getString("vodId").orEmpty()
                     DetailScreen(
@@ -255,30 +279,28 @@ fun AppNavHost(
                         onNavigateDownloads = {
                             navController.navigate(AppRoutes.DOWNLOADS) { launchSingleTop = true }
                         },
-                        onBack = { navController.popBackStack() }
+                        onBack = back
                     )
                 }
 
-                composable(route = AppRoutes.VOD_PLAY) {
-                    VodPlayScreen(
-                        onBack = { navController.popBackStack() }
-                    )
+                page(route = AppRoutes.VOD_PLAY) { _, back ->
+                    VodPlayScreen(onBack = back)
                 }
 
-                composable(route = AppRoutes.LIVE) {
+                page(route = AppRoutes.LIVE) { _, back ->
                     LivePlayScreen(
                         config = subscriptions.config,
                         onConfigure = { navController.navigate(AppRoutes.SETTINGS) { launchSingleTop = true } },
-                        onBack = { navController.popBackStack() }
+                        onBack = back
                     )
                 }
 
-                composable(
+                page(
                     route = AppRoutes.SEARCH,
                     arguments = listOf(
                         navArgument("query") { type = NavType.StringType; defaultValue = "" }
                     )
-                ) { backStackEntry ->
+                ) { backStackEntry, back ->
                     val q = backStackEntry.arguments?.getString("query").orEmpty()
                     SearchScreen(
                         config = subscriptions.config,
@@ -290,16 +312,16 @@ fun AppNavHost(
                         onNavigateFastSearch = { kw ->
                             navController.navigate(AppRoutes.fastSearch(kw))
                         },
-                        onBack = { navController.popBackStack() }
+                        onBack = back
                     )
                 }
 
-                composable(
+                page(
                     route = AppRoutes.FAST_SEARCH,
                     arguments = listOf(
                         navArgument("keyword") { type = NavType.StringType; defaultValue = "" }
                     )
-                ) { backStackEntry ->
+                ) { backStackEntry, back ->
                     val kw = backStackEntry.arguments?.getString("keyword").orEmpty()
                     FastSearchScreen(
                         config = subscriptions.config,
@@ -307,21 +329,22 @@ fun AppNavHost(
                         onNavigateDetail = { sk, id ->
                             navController.navigate(AppRoutes.detail(sk, id))
                         },
-                        onBack = { navController.popBackStack() }
+                        onBack = back
                     )
                 }
 
-                composable(route = AppRoutes.DOWNLOADS) {
+                page(route = AppRoutes.DOWNLOADS) { entry, back ->
+                    val nested = remember(entry) { navController.previousBackStackEntry?.destination?.route != AppRoutes.HOME }
                     DownloadScreen(
-                        showBackButton = !isMobile,
+                        showBackButton = !isMobile || nested,
                         onNavigateVodPlay = {
                             navController.navigate(AppRoutes.VOD_PLAY) { launchSingleTop = true }
                         },
-                        onBack = { navController.popBackStack() }
+                        onBack = back
                     )
                 }
 
-                composable(route = AppRoutes.MOBILE_MINE) {
+                page(route = AppRoutes.MOBILE_MINE) { _, _ ->
                     MobileMineScreen(
                         subscriptions = subscriptions,
                         onNavigateDetail = { sk, id ->
@@ -348,53 +371,51 @@ fun AppNavHost(
                     )
                 }
 
-                composable(route = AppRoutes.DRIVE) {
+                page(route = AppRoutes.DRIVE) { _, back ->
                     DriveScreen(
                         onNavigateVodPlay = {
                             navController.navigate(AppRoutes.VOD_PLAY) { launchSingleTop = true }
                         },
-                        onBack = { navController.popBackStack() }
+                        onBack = back
                     )
                 }
 
-                composable(route = AppRoutes.HISTORY) {
+                page(route = AppRoutes.HISTORY) { _, back ->
                     HistoryScreen(
                         onNavigateDetail = { sk, id ->
                             navController.navigate(AppRoutes.detail(sk, id))
                         },
-                        onBack = { navController.popBackStack() }
+                        onBack = back
                     )
                 }
 
-                composable(route = AppRoutes.COLLECT) {
+                page(route = AppRoutes.COLLECT) { _, back ->
                     CollectScreen(
                         onNavigateDetail = { sk, id ->
                             navController.navigate(AppRoutes.detail(sk, id))
                         },
-                        onBack = { navController.popBackStack() }
+                        onBack = back
                     )
                 }
 
-                composable(route = AppRoutes.PUSH) {
+                page(route = AppRoutes.PUSH) { _, back ->
                     PushScreen(
                         onNavigateVodPlay = {
                             navController.navigate(AppRoutes.VOD_PLAY) { launchSingleTop = true }
                         },
-                        onBack = { navController.popBackStack() }
+                        onBack = back
                     )
                 }
 
-                composable(route = AppRoutes.APPS) {
-                    AppsScreen(
-                        onBack = { navController.popBackStack() }
-                    )
+                page(route = AppRoutes.APPS) { _, back ->
+                    AppsScreen(onBack = back)
                 }
 
-                composable(route = AppRoutes.SETTINGS) {
+                page(route = AppRoutes.SETTINGS) { _, back ->
                     SettingScreen(
                         subscriptions = subscriptions,
                         configureLive = remember { navController.previousBackStackEntry?.destination?.route == AppRoutes.LIVE },
-                        onBack = { navController.popBackStack() }
+                        onBack = back
                     )
                 }
             }

@@ -47,12 +47,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Observer
 import androidx.compose.ui.Alignment
@@ -147,9 +149,13 @@ fun DetailScreen(
     val showPreview = remember { Hawk.get(HawkConfig.SHOW_PREVIEW, true) }
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
 
-    var selectedFlag by remember { mutableStateOf("") }
+    // 浏览状态只属于此影片；全屏替换详情布局时也要保留选集墙和横滑条的位置。
+    val episodeState = key(activeSourceKey, activeVodId) { rememberSaveableStateHolder() }
+    val detailScroll = key(activeSourceKey, activeVodId) { rememberScrollState() }
+    var browseOverride by rememberSaveable(activeSourceKey, activeVodId) { mutableStateOf<String?>(null) }
     var selectedEpisodeIndex by remember { mutableIntStateOf(0) }
     var playingFlag by remember { mutableStateOf("") }
+    val selectedFlag = browseOverride ?: playingFlag
     var reverseOrder by remember { mutableStateOf(false) }
 
     var skipIntroSec by remember { mutableIntStateOf(0) }
@@ -196,7 +202,7 @@ fun DetailScreen(
         val list = info.seriesMap?.get(flag).orEmpty()
         if (globalIdx !in list.indices) return
         val ep = list[globalIdx]
-        selectedFlag = flag
+        if (flag != playingFlag || globalIdx != selectedEpisodeIndex) browseOverride = null
         selectedEpisodeIndex = globalIdx
         playingFlag = flag
 
@@ -326,10 +332,10 @@ fun DetailScreen(
             activeSourceKey = resolvedSourceKey
             vodInfo = built
             reverseOrder = built.reverseSort
-            selectedFlag = built.playFlag.orEmpty()
+            playingFlag = built.playFlag.orEmpty()
+            browseOverride = browseOverride?.takeIf { it != playingFlag && !built.seriesMap?.get(it).isNullOrEmpty() }
             selectedEpisodeIndex = built.getplayIndex().coerceAtLeast(0)
-            playingFlag = selectedFlag
-            if (showPreview && !built.isSeriesEmpty) startEpisodePreviewOrPlay(built, selectedFlag, selectedEpisodeIndex)
+            if (showPreview && !built.isSeriesEmpty) startEpisodePreviewOrPlay(built, playingFlag, selectedEpisodeIndex)
         } catch (_: TimeoutCancellationException) {
             detailError = "获取影视详情超时，请重试或换源"
         } catch (e: CancellationException) {
@@ -506,24 +512,27 @@ fun DetailScreen(
             }
             val downloadBtnLabel = if (vodDownloadTasks.isEmpty()) "离线缓存" else "离线缓存(${vodDownloadTasks.size})"
             var pickerFlag by remember(info) { mutableStateOf<String?>(null) }
+            fun browse(name: String) { browseOverride = name.takeUnless { it == playingFlag } }
             @Composable fun player(modifier: Modifier) {
                 PreviewVodPlayer(
                     engine, playback.externalSubtitleUrl, playback.subtitleCacheKey, modifier,
                     onBack = onBack, onFullscreen = { isFullscreen = true },
-                    onEpisodes = if (!info.isSeriesEmpty) ({ pickerFlag = playingFlag }) else null,
+                    onEpisodes = if (!info.isSeriesEmpty) ({ pickerFlag = selectedFlag }) else null,
                     episodesOpen = pickerFlag != null
                 )
             }
             @Composable fun episodes() {
-                EpisodeSelector(
-                    info, playingFlag, selectedEpisodeIndex, selectedFlag, reverseOrder, showPreview, vodDownloadTasks,
-                    onBrowse = { selectedFlag = it }, onReverse = ::changeOrder,
-                    onSelect = { flag, index ->
-                        if (showPreview && flag == playingFlag && index == selectedEpisodeIndex) isFullscreen = true
-                        else startEpisodePreviewOrPlay(info, flag, index)
-                    },
-                    onOpenAll = { pickerFlag = selectedFlag }
-                )
+                episodeState.SaveableStateProvider("inline") {
+                    EpisodeSelector(
+                        info, playingFlag, selectedEpisodeIndex, selectedFlag, reverseOrder, showPreview, vodDownloadTasks,
+                        onBrowse = ::browse, onReverse = ::changeOrder,
+                        onSelect = { flag, index ->
+                            if (showPreview && flag == playingFlag && index == selectedEpisodeIndex) isFullscreen = true
+                            else startEpisodePreviewOrPlay(info, flag, index)
+                        },
+                        onOpenAll = { pickerFlag = selectedFlag }
+                    )
+                }
             }
 
             pickerFlag?.let { initialFlag ->
@@ -531,7 +540,8 @@ fun DetailScreen(
                     info, playingFlag, selectedEpisodeIndex, ::changeOrder,
                     downloads = vodDownloadTasks,
                     onSelect = { flag, index -> startEpisodePreviewOrPlay(info, flag, index) },
-                    onDismiss = { pickerFlag = null }, initialFlag = initialFlag, hasPlayback = showPreview
+                    onDismiss = { pickerFlag = null }, initialFlag = initialFlag, hasPlayback = showPreview,
+                    detailState = episodeState, onBrowseFlag = ::browse
                 )
             }
             val metaTags = remember(info) {
@@ -602,7 +612,7 @@ fun DetailScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(detailScroll)
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         if (showPreview) {

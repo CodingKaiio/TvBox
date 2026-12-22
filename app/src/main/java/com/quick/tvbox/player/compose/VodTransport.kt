@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.orhanobut.hawk.Hawk
@@ -40,6 +41,7 @@ internal class VodTransport(
     var holdSpeed by mutableIntStateOf(Hawk.get(HawkConfig.PLAY_HOLD_SPEED, 2).takeIf { it in HOLD_SPEEDS } ?: 2)
         private set
     var visible by mutableStateOf(true)
+    var touchLocked by mutableStateOf(false)
     var interaction by mutableIntStateOf(0)
         private set
     var draggingVideo by mutableStateOf(false)
@@ -136,7 +138,7 @@ internal class VodTransport(
         if (scan == null) engine.setTempSpeedBoost(true, value) else scan.advance(SystemClock.uptimeMillis(), value)
     }
 
-    fun finish() {
+    fun finish(commit: Boolean = false) {
         keyTimer?.cancel()
         pressedKey = null
         if (direction == null) return
@@ -146,7 +148,7 @@ internal class VodTransport(
             if (scan == null) {
                 engine.setTempSpeedBoost(false)
             } else {
-                if (canSeek) engine.seekTo(scan.advance(SystemClock.uptimeMillis()))
+                if (commit && canSeek) engine.seekTo(scan.advance(SystemClock.uptimeMillis()))
                 if (resume) engine.play()
             }
         }
@@ -168,7 +170,7 @@ internal class VodTransport(
             }
         } else if (event.action == KeyEvent.ACTION_UP && pressedKey == event.keyCode) {
             if (!event.isCanceled && direction == null) jump(side)
-            finish()
+            finish(commit = !event.isCanceled)
         }
     }
 }
@@ -182,17 +184,19 @@ internal fun Modifier.scanOnHold(transport: VodTransport, side: SeekDirection? =
             val direction = side ?: if (down.position.x < size.width / 2f) SeekDirection.BACK else SeekDirection.FORWARD
             if (!transport.begin(direction)) return@awaitEachGesture
             val startIndex = HOLD_SPEEDS.indexOf(transport.holdSpeed)
+            var released = false
             try {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val pointer = event.changes.firstOrNull { it.id == hold.id } ?: break
+                    val pointer = event.changes.singleOrNull()?.takeIf { it.id == hold.id } ?: break
+                    released = pointer.changedToUp()
                     pointer.consume()
-                    if (!pointer.pressed || event.changes.size > 1) break
+                    if (!pointer.pressed) break
                     val steps = ((hold.position.y - pointer.position.y) / 32.dp.toPx()).roundToInt()
                     transport.changeRate(startIndex + steps)
                 }
             } finally {
-                transport.finish()
+                transport.finish(commit = released)
             }
         }
     }

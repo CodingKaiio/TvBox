@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.SingletonImageLoader
 import com.hjq.permissions.XXPermissions
 import com.orhanobut.hawk.Hawk
 import com.quick.tvbox.BuildConfig
@@ -68,6 +70,8 @@ import com.quick.tvbox.player.compose.SEEK_STEPS
 import com.quick.tvbox.ui.compose.dialogs.UrlInputWithQrDialog
 import com.quick.tvbox.ui.compose.dialogs.sourceLabel
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
+import com.quick.tvbox.ui.compose.theme.LocalLowMemoryMode
+import com.quick.tvbox.ui.compose.theme.LocalSetLowMemoryMode
 import com.quick.tvbox.ui.compose.theme.TvBoxPalettes
 import com.quick.tvbox.util.DefaultConfig
 import com.quick.tvbox.util.FileUtils
@@ -126,9 +130,15 @@ fun SettingScreen(
     val context = LocalContext.current
     val activity = context as? Activity
     val isMobile = LocalIsMobile.current
+    val lowMemoryMode = LocalLowMemoryMode.current
+    val setLowMemoryMode = LocalSetLowMemoryMode.current
     val scope = rememberCoroutineScope()
 
-    var selectedCat by remember { mutableStateOf(SettingCategory.SOURCE) }
+    var selectedCat by rememberSaveable { mutableStateOf(SettingCategory.SOURCE) }
+    // 保留每组独立的可保存列表状态，切换分组不会销毁旧组的位置。
+    val listStates = SettingCategory.entries.associateWith { category ->
+        key(category.name) { rememberLazyListState() }
+    }
     var activeModal by remember { mutableStateOf(if (configureLive) SettingModal.LIVE_CONFIG else SettingModal.NONE) }
 
     // 响应式本地配置快照
@@ -202,7 +212,7 @@ fun SettingScreen(
 
     val settingsListContent: @Composable (Modifier) -> Unit = { listMod ->
         LazyColumn(
-            state = key(selectedCat) { rememberLazyListState() },
+            state = listStates.getValue(selectedCat),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = 20.dp),
             modifier = listMod
@@ -379,6 +389,23 @@ fun SettingScreen(
                 }
 
                 SettingCategory.PERSONAL -> {
+                    if (!isMobile) {
+                        item {
+                            SettingRowItem(
+                                title = "低配置模式",
+                                value = if (lowMemoryMode) "已开启 · 关闭缩放和壁纸，使用小海报" else "已关闭 · 适用于低内存电视和机顶盒",
+                                onClick = {
+                                    val enabled = !lowMemoryMode
+                                    if (Hawk.put(HawkConfig.TV_LOW_MEMORY_MODE, enabled)) {
+                                        setLowMemoryMode(enabled)
+                                        if (enabled) SingletonImageLoader.get(context).memoryCache?.clear()
+                                    } else {
+                                        Toast.makeText(context, "低配置模式保存失败", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            )
+                        }
+                    }
                     item {
                         val themeName = TvBoxPalettes.getOrElse(themeIdx) { TvBoxPalettes[0] }.name
                         SettingRowItem(
@@ -390,7 +417,8 @@ fun SettingScreen(
                     item {
                         SettingRowItem(
                             title = "自定义全局壁纸",
-                            value = "选择本地图片或恢复默认壁纸",
+                            value = if (lowMemoryMode) "已暂停显示，关闭低配置模式后恢复" else "选择本地图片或恢复默认壁纸",
+                            enabled = !lowMemoryMode,
                             onClick = { activeModal = SettingModal.WALLPAPER_PICKER }
                         )
                     }
@@ -526,7 +554,7 @@ fun SettingScreen(
                     }
                     item {
                         DownloadThreadSettings { label, onClick ->
-                            SettingRowItem("每个视频的下载线程数", label, onClick)
+                            SettingRowItem("每个视频的下载线程数", label, onClick = onClick)
                         }
                     }
                     item {
@@ -947,11 +975,13 @@ fun SettingScreen(
 private fun SettingRowItem(
     title: String,
     value: String,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val isMobile = LocalIsMobile.current
     TvFocusableSurface(
         onClick = onClick,
+        enabled = enabled,
         focusScale = 1.015f,
         defaultBg = Color(0x17FFFFFF),
         contentPadding = PaddingValues(

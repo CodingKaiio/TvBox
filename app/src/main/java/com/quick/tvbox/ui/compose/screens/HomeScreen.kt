@@ -26,11 +26,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,14 +65,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
@@ -112,6 +110,7 @@ import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.image.TvBoxCoilLoader
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
+import com.quick.tvbox.ui.compose.theme.LocalLowMemoryMode
 import com.quick.tvbox.util.DefaultConfig
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.UA
@@ -123,11 +122,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-
-private class CategoryRequest(val page: Int, val result: LiveData<AbsXml>)
 
 /**
  * 首页全量 Compose 实现（整合原 HomeActivity + UserFragment + GridFragment）：
@@ -154,46 +150,35 @@ fun HomeScreen(
     val activity = context as? Activity
     val isMobile = LocalIsMobile.current
     val sourceVm: SourceViewModel = viewModel()
+    val browse: HomeBrowseViewModel = viewModel()
     val scope = rememberCoroutineScope()
 
     val config = subscriptions.config
     val currentSourceKey = subscriptions.home.key.orEmpty()
     val isConfigLoading = subscriptions.progress != null
-    var isSortLoading by remember { mutableStateOf(false) }
-    var loadingRecommendations by remember { mutableStateOf(false) }
-    var siteError by remember { mutableStateOf<String?>(null) }
+    var currentSite by remember(config, currentSourceKey) { mutableStateOf(browse.forSite(config, currentSourceKey)) }
+    val site = currentSite
+    val sortRequest = site.sortRequest
+    val sortList = site.sorts
+    val isSortLoading = sortRequest != null && sortList.isEmpty()
     val loadingStatusText = subscriptions.progress ?: if (isSortLoading) "正在加载站点分类" else "正在加载站点推荐"
-    var sortRequest by remember { mutableStateOf<LiveData<AbsSortXml>?>(null) }
-    var listRequest by remember { mutableStateOf<CategoryRequest?>(null) }
-    var listError by remember { mutableStateOf<String?>(null) }
-    var selectedSortId by rememberSaveable { mutableStateOf("my0") }
-    var previousSite by rememberSaveable { mutableStateOf("") }
-    var currentFolderSortId by remember { mutableStateOf<String?>(null) }
-    val folderIdStack = remember { mutableStateListOf<String>() }
+    val selectedSortId = site.activeSort?.id ?: "my0"
+    val category = site.category
+    val listRequest = category.request
+    val activeFilterSelections = site.filters
     var showSourcePicker by remember { mutableStateOf(false) }
-    var showFilterPanel by remember { mutableStateOf(false) }
 
     var homeRecMode by remember { mutableIntStateOf(Hawk.get(HawkConfig.HOME_REC, 1)) }
     var homeGridStyle by remember { mutableStateOf(Hawk.get(HawkConfig.HOME_REC_STYLE, true)) }
     val showSourceInHeader = remember { Hawk.get(HawkConfig.HOME_SHOW_SOURCE, true) }
     val menuInTop = remember { Hawk.get(HawkConfig.HOME_MENU_POSITION, true) }
     val searchInTop = remember { Hawk.get(HawkConfig.HOME_SEARCH_POSITION, false) }
-    var deleteHistoryMode by remember { mutableStateOf(false) }
-
-    var clockText by remember { mutableStateOf("") }
+    var deleteHistoryMode by remember(site) { mutableStateOf(false) }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
-
-    val sortList = remember { mutableStateListOf<MovieSort.SortData>() }
-    val siteRecVideos = remember { mutableStateListOf<Movie.Video>() }
-    val doubanHotVideos = remember { mutableStateListOf<Movie.Video>() }
-    val categoryVideos = remember { mutableStateListOf<Movie.Video>() }
-    var categoryPage by remember { mutableIntStateOf(0) }
-    var categoryPageCount by remember { mutableIntStateOf(1) }
-    val activeFilterSelections = remember { mutableStateMapOf<String, String>() }
 
     // 续看横栏与最近观看共用同一次 Room 观察。
     val recordFlow = remember { AppDataManager.get().vodRecordDao.observeAll(30) }
-    var historyVideos by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
+    val historyVideos = browse.history
     LaunchedEffect(recordFlow) {
         recordFlow.collect { records ->
             val vods = withContext(Dispatchers.IO) {
@@ -207,154 +192,82 @@ fun HomeScreen(
                     }
                 }
             }
-            historyVideos = vods
+            browse.history = vods
             if (vods.isEmpty()) deleteHistoryMode = false
         }
     }
 
-    // 实时时钟
-    LaunchedEffect(Unit) {
-        if (isMobile) return@LaunchedEffect
-        val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-        while (isActive) {
-            clockText = sdf.format(Date())
-            delay(1000L)
-        }
+    fun refreshSite() {
+        currentSite = browse.forSite(config, currentSourceKey, refresh = true)
     }
 
-    fun requestCategory(sort: MovieSort.SortData, page: Int = 1) {
-        if (page == 1) {
-            categoryVideos.clear()
-            categoryPage = 0
-            categoryPageCount = 1
+    // 离开首页时卸载观察者，但保留在途请求；回来先消费其最新值，不再重复请求第一页。
+    LaunchedEffect(site, homeRecMode, sortRequest, isConfigLoading) {
+        if (!isConfigLoading && site.needsSort(homeRecMode == 1)) {
+            site.requestedRecommendations = homeRecMode == 1
+            site.sortStartedNanos = System.nanoTime()
+            site.sortRequest = sourceVm.getSort(currentSourceKey)
         }
-        listError = null
-        // 快速切换筛选时，正在执行的爬虫不能读到下一次请求的筛选参数。
-        val query = MovieSort.SortData(currentFolderSortId ?: sort.id, sort.name).apply {
-            filters = sort.filters
-            filterSelect = HashMap(sort.filterSelect.orEmpty())
-            flag = sort.flag
-        }
-        listRequest = CategoryRequest(page, sourceVm.getList(query, page))
     }
-
-    fun loadHomeSourceCategories(reset: Boolean = true) {
-        siteError = null
-        loadingRecommendations = false
-        sortRequest = null
-        listRequest = null
-        listError = null
-        currentFolderSortId = null
-        folderIdStack.clear()
-        activeFilterSelections.clear()
-        showFilterPanel = false
-        deleteHistoryMode = false
-        categoryVideos.clear()
-        siteRecVideos.clear()
-        sortList.clear()
-        if (reset) selectedSortId = "my0"
-        isSortLoading = currentSourceKey.isNotEmpty()
-        if (isSortLoading) sortRequest = sourceVm.getSort(currentSourceKey)
-    }
-
-    // 同地址重载也会得到新的配置实例。仅首页在前台时拉分类，返回时不重复下载配置或 JAR。
-    LaunchedEffect(config, currentSourceKey) {
-        val site = "${config.loadedApiUrl}\n$currentSourceKey"
-        loadHomeSourceCategories(reset = previousSite != site)
-        previousSite = site
+    LaunchedEffect(subscriptions.autoEnterLive) {
         if (subscriptions.autoEnterLive) {
             subscriptions.autoEnterLive = false
             onNavigateLive()
         }
     }
 
-    // 豆瓣热播数据加载（按天缓存）；切换到站点推荐且当前为空时自动补拉
     LaunchedEffect(homeRecMode) {
-        if (homeRecMode == 0 && doubanHotVideos.isEmpty()) {
-            val list = withContext(Dispatchers.IO) { fetchDoubanHotList() }
-            doubanHotVideos.clear()
-            doubanHotVideos.addAll(list)
-        } else if (homeRecMode == 1 && siteRecVideos.isEmpty() && currentSourceKey.isNotEmpty() && !isSortLoading && !isConfigLoading) {
-            isSortLoading = true
-            sortRequest = sourceVm.getSort(currentSourceKey)
+        if (homeRecMode == 0) {
+            val today = SimpleDateFormat("yyyyMMdd", Locale.ROOT).format(Date())
+            if (browse.hotDay != today || browse.hot.isEmpty()) {
+                browse.hot = withContext(Dispatchers.IO) { fetchDoubanHotList(today) }
+                browse.hotDay = today
+            }
         }
     }
 
-    LaunchedEffect(sortRequest, isSortLoading, loadingRecommendations) {
-        if (!isSortLoading && !loadingRecommendations) return@LaunchedEffect
-        delay(18_000L)
-        siteError = if (isSortLoading) "加载站点超时" else "加载推荐超时"
-        if (isSortLoading) selectedSortId = "my0"
-        isSortLoading = false
-        loadingRecommendations = false
-        sortRequest = null
-    }
-
-    // 分类和推荐可分两次返回，旧请求的观察者随请求替换一起移除。
+    // 分类和推荐可分两次返回。补拉推荐或恢复观察时，不覆盖已选分类及筛选。
     DisposableEffect(sortRequest) {
-        val request = sortRequest
         val sortObserver = Observer<AbsSortXml?> { data ->
-            if (sortRequest !== request) return@Observer
-            val firstResult = isSortLoading
-            isSortLoading = false
-            loadingRecommendations = data?.loadingRecommendations == true
-            siteError = if (data == null) "站点加载失败，请重试或切换站点" else null
-            val activeKey = currentSourceKey
-            val rawClasses = data?.classes?.sortList ?: ArrayList()
-            val adjusted = DefaultConfig.adjustSort(activeKey, rawClasses, true)
-            sortList.clear()
-            sortList.addAll(adjusted)
-            if (selectedSortId != "my0" && adjusted.none { it.id == selectedSortId }) {
-                selectedSortId = "my0"
+            if (site.sortRequest !== sortRequest) return@Observer
+            if (data == null) site.siteError = "站点加载失败，请重试或切换站点"
+            if (site.sorts.isEmpty() && data != null) {
+                site.sorts = DefaultConfig.adjustSort(currentSourceKey, data.classes?.sortList ?: ArrayList(), true)
+                if (data.loadingRecommendations) site.sortStartedNanos = System.nanoTime()
             }
-            if (firstResult && selectedSortId != "my0" && listRequest == null) {
-                adjusted.firstOrNull { it.id == selectedSortId }?.let { requestCategory(it) }
+            data?.videoList?.let { videos ->
+                videos.forEach { if (it.sourceKey.isNullOrEmpty()) it.sourceKey = currentSourceKey }
+                site.recommendations = videos
             }
-            if (data?.videoList != null) {
-                siteRecVideos.clear()
-                data.videoList.forEach { v ->
-                    if (v.sourceKey.isNullOrEmpty()) v.sourceKey = activeKey
-                }
-                siteRecVideos.addAll(data.videoList)
-            }
+            if (data?.loadingRecommendations == true) site.requestedRecommendations = true
+            else site.sortRequest = null
         }
-        request?.observeForever(sortObserver)
-        onDispose { request?.removeObserver(sortObserver) }
+        sortRequest?.observeForever(sortObserver)
+        onDispose { sortRequest?.removeObserver(sortObserver) }
     }
-    LaunchedEffect(listRequest) {
-        val request = listRequest ?: return@LaunchedEffect
-        delay(18_000L)
-        if (request === listRequest) {
-            listRequest = null
-            listError = "第 ${request.page} 页加载超时"
+    // 先恢复观察，再计算剩余时间。返回首页不能给卡住的请求再续 18 秒。
+    LaunchedEffect(sortRequest, isSortLoading) {
+        if (sortRequest == null) return@LaunchedEffect
+        delay(18_000L - (System.nanoTime() - site.sortStartedNanos) / 1_000_000L)
+        if (site.sortRequest === sortRequest && site.sorts.isEmpty() == isSortLoading) {
+            site.siteError = if (isSortLoading) "加载站点超时" else "加载推荐超时"
+            site.sortRequest = null
         }
+    }
+    LaunchedEffect(category) {
+        if (category.page == 0 && category.error == null) site.loadNext(category, sourceVm::getList)
     }
     DisposableEffect(listRequest) {
-        val request = listRequest
         val listObserver = Observer<AbsXml?> { res ->
-            if (request == null || listRequest !== request) return@Observer
-            listRequest = null
-            val movie = res?.movie
-            if (movie == null) {
-                listError = "第 ${request.page} 页加载失败"
-                return@Observer
-            }
-            // 成功才推进页码。失败期间保留列表和滚动位置，重试仍请求原页。
-            categoryPage = request.page
-            val pageItems = movie.videoList.orEmpty()
-            pageItems.forEach { v ->
-                if (v.sourceKey.isNullOrEmpty()) v.sourceKey = currentSourceKey
-            }
-            categoryVideos.addAll(pageItems)
-            categoryPageCount = when {
-                pageItems.isEmpty() -> categoryPage
-                movie.pagecount > 0 -> movie.pagecount
-                pageItems.size >= 15 -> categoryPage + 1
-                else -> categoryPage
-            }
+            if (listRequest != null) site.finish(listRequest, res?.movie)
         }
-        request?.result?.observeForever(listObserver)
-        onDispose { request?.result?.removeObserver(listObserver) }
+        listRequest?.result?.observeForever(listObserver)
+        onDispose { listRequest?.result?.removeObserver(listObserver) }
+    }
+    LaunchedEffect(listRequest) {
+        if (listRequest == null) return@LaunchedEffect
+        delay(18_000L - (System.nanoTime() - listRequest.startedNanos) / 1_000_000L)
+        site.finish(listRequest, null, timedOut = true)
     }
 
     fun selectCategory(sort: MovieSort.SortData) {
@@ -362,23 +275,11 @@ fun HomeScreen(
         // 再次点击当前已选中的分类 Tab：若有筛选项则直接展开/收起筛选抽屉（对齐原版遥控器操作）
         if (selectedSortId == sort.id && sort.id != "my0") {
             if (!sort.filters.isNullOrEmpty()) {
-                showFilterPanel = !showFilterPanel
+                site.showFilterPanel = !site.showFilterPanel
             }
             return
         }
-        selectedSortId = sort.id
-        currentFolderSortId = null
-        folderIdStack.clear()
-        showFilterPanel = false
-        activeFilterSelections.clear()
-        sort.filterSelect?.forEach { (k, v) -> activeFilterSelections[k] = v }
-        if (sort.id != "my0") requestCategory(sort) else listRequest = null
-    }
-
-    fun loadNextCategoryPage() {
-        val currentSort = sortList.firstOrNull { it.id == selectedSortId } ?: return
-        if (selectedSortId == "my0" || listRequest != null || categoryPage >= categoryPageCount) return
-        requestCategory(currentSort, categoryPage + 1)
+        site.select(sort)
     }
 
     fun handlePosterClick(vod: Movie.Video) {
@@ -394,11 +295,8 @@ fun HomeScreen(
             return
         }
         // 文件夹型分类条目（如 Alist / Bili / 网盘目录）进入子目录栈而非跳详情页
-        val activeSort = sortList.firstOrNull { it.id == selectedSortId }
-        if (selectedSortId != "my0" && vod.tag == "folder" && !vod.id.isNullOrEmpty() && activeSort != null) {
-            folderIdStack.add(currentFolderSortId ?: selectedSortId)
-            currentFolderSortId = vod.id
-            requestCategory(activeSort)
+        if (site.activeSort != null && vod.tag == "folder" && !vod.id.isNullOrEmpty()) {
+            site.enter(vod.id)
             return
         }
         val vid = vod.id.orEmpty()
@@ -420,18 +318,8 @@ fun HomeScreen(
     BackHandler {
         when {
             deleteHistoryMode -> deleteHistoryMode = false
-            showFilterPanel -> showFilterPanel = false
-            folderIdStack.isNotEmpty() -> {
-                val prevId = folderIdStack.removeAt(folderIdStack.lastIndex)
-                val targetFolderId = if (prevId == selectedSortId && folderIdStack.isEmpty()) null else prevId
-                currentFolderSortId = targetFolderId
-                val activeSort = sortList.firstOrNull { it.id == selectedSortId }
-                if (activeSort != null) requestCategory(activeSort)
-            }
-            selectedSortId != "my0" -> {
-                listRequest = null
-                selectedSortId = "my0"
-            }
+            site.showFilterPanel -> site.showFilterPanel = false
+            site.activeSort != null -> if (!site.up()) site.select(null)
             else -> {
                 val now = System.currentTimeMillis()
                 if (now - lastBackPressMs < 2000L) {
@@ -501,14 +389,13 @@ fun HomeScreen(
                 }
 
                 if (selectedSortId != "my0") {
-                    val activeSort = sortList.firstOrNull { it.id == selectedSortId }
-                    if (!activeSort?.filters.isNullOrEmpty()) {
+                    if (!site.activeSort?.filters.isNullOrEmpty()) {
                         TvActionButton(
                             text = if (activeFilterSelections.isEmpty()) "筛选" else "筛选(${activeFilterSelections.size})",
                             icon = Icons.Default.FilterList,
                             compact = true,
-                            selected = showFilterPanel || activeFilterSelections.isNotEmpty(),
-                            onClick = { showFilterPanel = !showFilterPanel }
+                            selected = site.showFilterPanel || activeFilterSelections.isNotEmpty(),
+                            onClick = { site.showFilterPanel = !site.showFilterPanel }
                         )
                     }
                 }
@@ -580,30 +467,19 @@ fun HomeScreen(
                     }
 
                     if (selectedSortId != "my0") {
-                        val activeSort = sortList.firstOrNull { it.id == selectedSortId }
-                        if (!activeSort?.filters.isNullOrEmpty()) {
+                        if (!site.activeSort?.filters.isNullOrEmpty()) {
                             TvActionButton(
                                 text = if (activeFilterSelections.isEmpty()) "筛选条件" else "已筛选(${activeFilterSelections.size})",
                                 icon = Icons.Default.FilterList,
                                 compact = true,
-                                selected = showFilterPanel || activeFilterSelections.isNotEmpty(),
-                                onClick = { showFilterPanel = !showFilterPanel }
+                                selected = site.showFilterPanel || activeFilterSelections.isNotEmpty(),
+                                onClick = { site.showFilterPanel = !site.showFilterPanel }
                             )
                         }
                     }
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = clockText,
-                        color = Color(0xF2FFFFFF),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                HomeClock()
             }
         }
 
@@ -611,6 +487,7 @@ fun HomeScreen(
         if (sortList.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
             LazyRow(
+                state = key(site) { rememberLazyListState() },
                 horizontalArrangement = Arrangement.spacedBy(if (isMobile) 4.dp else 8.dp),
                 contentPadding = PaddingValues(vertical = 2.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -633,22 +510,19 @@ fun HomeScreen(
         // ====== 3. 精选内容流 / 频道分类海报墙 ======
         if (selectedSortId == "my0") {
             HomeDashboardContent(
+                position = site.dashboard,
                 menuInTop = menuInTop,
                 searchInTop = searchInTop,
                 onNavigateSearch = { onNavigateSearch("") },
                 homeRecMode = homeRecMode,
                 homeGridStyle = homeGridStyle,
                 deleteHistoryMode = deleteHistoryMode,
-                loadingText = when {
-                    isConfigLoading || isSortLoading -> loadingStatusText
-                    loadingRecommendations && homeRecMode == 1 -> loadingStatusText
-                    else -> null
-                },
-                configErrorMsg = subscriptions.startupError ?: siteError,
+                loadingText = if (isConfigLoading || sortRequest != null) loadingStatusText else null,
+                configErrorMsg = subscriptions.startupError ?: site.siteError,
                 needsSubscription = currentSourceKey.isEmpty(),
                 onOpenSource = openSource,
-                doubanVideos = doubanHotVideos,
-                siteRecVideos = siteRecVideos,
+                doubanVideos = browse.hot,
+                siteRecVideos = site.recommendations,
                 historyVideos = historyVideos,
                 onSelectRecMode = { targetMode ->
                     deleteHistoryMode = false
@@ -661,7 +535,7 @@ fun HomeScreen(
                 },
                 onRetryConfig = {
                     if (currentSourceKey.isEmpty()) subscriptions.load(subscriptions.address)
-                    else loadHomeSourceCategories()
+                    else refreshSite()
                 },
                 onPosterClick = ::handlePosterClick,
                 onPosterLongClick = { vod ->
@@ -681,28 +555,16 @@ fun HomeScreen(
                 onNavigateSettings = onNavigateSettings
             )
         } else {
-            val activeSort = sortList.firstOrNull { it.id == selectedSortId }
             CategoryGridContent(
-                activeSort = activeSort,
-                folderId = currentFolderSortId,
-                showFilterPanel = showFilterPanel,
+                activeSort = site.activeSort,
+                position = category.position,
+                showFilterPanel = site.showFilterPanel,
                 activeFilterSelections = activeFilterSelections,
-                videos = categoryVideos,
-                isLoading = listRequest != null || isSortLoading,
-                error = listError,
-                onSelectFilter = { key, value ->
-                    if (activeSort != null) {
-                        if (value.isEmpty()) {
-                            activeFilterSelections.remove(key)
-                            activeSort.filterSelect.remove(key)
-                        } else {
-                            activeFilterSelections[key] = value
-                            activeSort.filterSelect[key] = value
-                        }
-                        requestCategory(activeSort)
-                    }
-                },
-                onLoadMore = ::loadNextCategoryPage,
+                videos = category.videos,
+                isLoading = listRequest != null || (category.page == 0 && category.error == null),
+                error = category.error,
+                onSelectFilter = site::filter,
+                onLoadMore = { site.loadNext(category, sourceVm::getList) },
                 onPosterClick = ::handlePosterClick,
                 onPosterLongClick = { vod ->
                     if (!vod.name.isNullOrEmpty()) onNavigateFastSearch(vod.name)
@@ -717,7 +579,7 @@ fun HomeScreen(
             currentKey = currentSourceKey,
             onSelect = { bean ->
                 showSourcePicker = false
-                if (bean.key == currentSourceKey) loadHomeSourceCategories() else subscriptions.selectSite(bean)
+                if (bean.key == currentSourceKey) refreshSite() else subscriptions.selectSite(bean)
             },
             onEditSubscription = {
                 showSourcePicker = false
@@ -728,8 +590,49 @@ fun HomeScreen(
     }
 }
 
+/** 只在离开网格时记两项坐标，不把带布局引用的 LazyGridState 放进 ViewModel。 */
+@Composable
+private fun rememberHomeGridState(position: HomeGridPosition): LazyGridState {
+    val grid = remember(position) { LazyGridState(position.index, position.offset) }
+    DisposableEffect(grid) {
+        onDispose {
+            position.index = grid.firstVisibleItemIndex
+            position.offset = grid.firstVisibleItemScrollOffset
+        }
+    }
+    return grid
+}
+
+@Composable
+private fun HomeGridPosition.posterFocus(index: Int): Modifier {
+    if (LocalIsMobile.current || returnFocus != index) return Modifier
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(this, index) {
+        returnFocus = null
+        requester.requestFocus()
+    }
+    return Modifier.focusRequester(requester)
+}
+
+@Composable
+private fun HomeClock() {
+    val lowMemory = LocalLowMemoryMode.current
+    var clockText by remember { mutableStateOf("") }
+    LaunchedEffect(lowMemory) {
+        val step = if (lowMemory) 60_000L else 1_000L
+        val format = SimpleDateFormat(if (lowMemory) "HH:mm" else "HH:mm:ss", Locale.getDefault())
+        while (isActive) {
+            val now = System.currentTimeMillis()
+            clockText = format.format(Date(now))
+            delay(step - now % step)
+        }
+    }
+    Text(clockText, color = Color(0xF2FFFFFF), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+}
+
 @Composable
 private fun HomeDashboardContent(
+    position: HomeGridPosition,
     menuInTop: Boolean,
     searchInTop: Boolean,
     onNavigateSearch: () -> Unit,
@@ -773,6 +676,7 @@ private fun HomeDashboardContent(
 
     // 跨列内容与海报共用滚动容器，遥控器逐行下移时主视觉自然滚出屏幕。
     LazyVerticalGrid(
+        state = rememberHomeGridState(position),
         columns = GridCells.Fixed(if (isMobile) 3 else 5),
         horizontalArrangement = Arrangement.spacedBy(if (isMobile) 10.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(if (isMobile) 12.dp else 14.dp),
@@ -817,14 +721,14 @@ private fun HomeDashboardContent(
                 }
             }
         } else if (homeGridStyle) {
-            itemsIndexed(displayList, key = ::homePosterKey, contentType = { _, _ -> "poster" }) { _, vod ->
-                HomePoster(vod, historyOnly, deleteHistoryMode, onPosterClick, onPosterLongClick)
+            itemsIndexed(displayList, key = ::homePosterKey, contentType = { _, _ -> "poster" }) { index, vod ->
+                HomePoster(vod, historyOnly, deleteHistoryMode, onPosterClick, onPosterLongClick, position, index)
             }
         } else {
             item(key = "row-$homeRecMode", span = { GridItemSpan(maxLineSpan) }) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                    itemsIndexed(displayList, key = ::homePosterKey) { _, vod ->
-                        HomePoster(vod, historyOnly, deleteHistoryMode, onPosterClick, onPosterLongClick,
+                    itemsIndexed(displayList, key = ::homePosterKey) { index, vod ->
+                        HomePoster(vod, historyOnly, deleteHistoryMode, onPosterClick, onPosterLongClick, position, index,
                             Modifier.width(if (isMobile) 132.dp else 160.dp))
                     }
                 }
@@ -911,8 +815,15 @@ private fun SpotlightCard(
         modifier = modifier, shape = RoundedCornerShape(14.dp),
         focusScale = 1f, focusBorderWidth = 3.dp, defaultBg = base, focusedBg = base
     ) { focused ->
-        // 不把竖海报横向拉伸：裁取偏上的主体，用渐隐遮住左边界，加载失败则露出底图。
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(base, Color(0xFF395478))))) {
+        if (LocalLowMemoryMode.current) {
+            // 保留整张卡片及右侧片单的焦点链；切换预览只解码小竖图，不绘制多层渐变。
+            AsyncImage(
+                model = TvBoxCoilLoader.wrapModel(vod.pic), contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 28.dp)
+                    .size(108.dp, 152.dp).clip(RoundedCornerShape(8.dp))
+            )
+        } else Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(base, Color(0xFF395478))))) {
             Icon(Icons.Default.Movie, contentDescription = null, tint = Color(0x30FFFFFF),
                 modifier = Modifier.align(Alignment.CenterEnd).padding(end = if (mobile) 20.dp else 68.dp)
                     .size(if (mobile) 94.dp else 136.dp))
@@ -1002,13 +913,19 @@ private fun HomePoster(
     deleting: Boolean,
     open: (Movie.Video) -> Unit,
     longPress: (Movie.Video) -> Unit,
+    position: HomeGridPosition,
+    index: Int,
     modifier: Modifier = Modifier
 ) {
     MediaPosterCard(
         title = vod.name.orEmpty(), picUrl = vod.pic, note = vod.note,
         sourceBadge = if (history) vod.sourceKey?.let { ApiConfig.get().getSource(it)?.name } else null,
         deleteMode = history && deleting,
-        onClick = { open(vod) }, onLongClick = { longPress(vod) }, modifier = modifier
+        onClick = {
+            if (!deleting) position.returnFocus = index
+            open(vod)
+        },
+        onLongClick = { longPress(vod) }, modifier = modifier.then(position.posterFocus(index))
     )
 }
 
@@ -1089,7 +1006,7 @@ private fun HomeSubscriptionStatus(
 @Composable
 private fun CategoryGridContent(
     activeSort: MovieSort.SortData?,
-    folderId: String?,
+    position: HomeGridPosition,
     showFilterPanel: Boolean,
     activeFilterSelections: Map<String, String>,
     videos: List<Movie.Video>,
@@ -1100,7 +1017,7 @@ private fun CategoryGridContent(
     onPosterClick: (Movie.Video) -> Unit,
     onPosterLongClick: (Movie.Video) -> Unit
 ) {
-    val gridState = key(activeSort?.id, folderId, activeFilterSelections.toMap()) { rememberLazyGridState() }
+    val gridState = rememberHomeGridState(position)
     val shouldLoadMore by remember(gridState) {
         derivedStateOf {
             val total = gridState.layoutInfo.totalItemsCount
@@ -1108,7 +1025,7 @@ private fun CategoryGridContent(
             total > 0 && lastVisible >= total - 10
         }
     }
-    LaunchedEffect(shouldLoadMore, videos.size, error) {
+    LaunchedEffect(gridState, shouldLoadMore, videos.size, error, isLoading) {
         if (shouldLoadMore && !isLoading && error == null) {
             onLoadMore()
         }
@@ -1190,12 +1107,16 @@ private fun CategoryGridContent(
                     videos,
                     key = { idx, item -> "${item.id}_$idx" },
                     contentType = { _, _ -> "poster" }
-                ) { _, vod ->
+                ) { index, vod ->
                     MediaPosterCard(
                         title = vod.name ?: "",
                         picUrl = vod.pic,
                         note = vod.note,
-                        onClick = { onPosterClick(vod) },
+                        modifier = position.posterFocus(index),
+                        onClick = {
+                            position.returnFocus = index
+                            onPosterClick(vod)
+                        },
                         onLongClick = { onPosterLongClick(vod) }
                     )
                 }
@@ -1272,13 +1193,9 @@ internal fun SourcePickerDialog(
     }
 }
 
-private fun fetchDoubanHotList(): List<Movie.Video> {
+private fun fetchDoubanHotList(today: String): List<Movie.Video> {
     return try {
-        val cal = Calendar.getInstance()
-        val year = cal.get(Calendar.YEAR)
-        val month = cal.get(Calendar.MONTH) + 1
-        val day = cal.get(Calendar.DATE)
-        val today = "$year$month$day"
+        val year = today.take(4)
         val cachedDay = Hawk.get("home_hot_day", "")
         val jsonStr = if (cachedDay == today && Hawk.get("home_hot", "").isNotEmpty()) {
             Hawk.get("home_hot", "")

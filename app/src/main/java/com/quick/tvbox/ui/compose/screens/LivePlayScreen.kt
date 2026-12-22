@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -53,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.lzy.okgo.OkGo
@@ -63,6 +66,8 @@ import com.quick.tvbox.api.SubscriptionLoader
 import com.quick.tvbox.bean.LiveChannelGroup
 import com.quick.tvbox.bean.LiveChannelItem
 import com.quick.tvbox.player.compose.ComposeVideoPlayer
+import com.quick.tvbox.player.compose.OsdAction
+import com.quick.tvbox.player.compose.PlayerUnlockOverlay
 import com.quick.tvbox.player.engine.ExoPlayerEngine
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
@@ -159,12 +164,27 @@ fun LivePlayScreen(
     var showRightSettingsDrawer by remember { mutableStateOf(false) }
     var showInfoBanner by remember { mutableStateOf(true) }
     var bannerTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var touchLocked by remember(uiState.mediaGeneration) { mutableStateOf(false) }
 
     var pendingPasswordGroup by remember { mutableStateOf<LiveChannelGroup?>(null) }
     var passwordInput by remember { mutableStateOf("") }
 
     var digitBuffer by remember { mutableStateOf("") }
     var digitTick by remember { mutableLongStateOf(0L) }
+
+    fun lockTouch() {
+        showRightSettingsDrawer = false
+        showInfoBanner = false
+        digitBuffer = ""
+        touchLocked = true
+    }
+
+    LifecycleStartEffect(uiState.mediaGeneration) {
+        onStopOrDispose { touchLocked = false }
+    }
+    LaunchedEffect(uiState.errorMsg) {
+        if (!uiState.errorMsg.isNullOrEmpty()) touchLocked = false
+    }
 
     var channelReverse by remember { mutableStateOf(Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false)) }
     var crossGroup by remember { mutableStateOf(Hawk.get(HawkConfig.LIVE_CROSS_GROUP, true)) }
@@ -366,6 +386,7 @@ fun LivePlayScreen(
             pendingPasswordGroup != null -> pendingPasswordGroup = null
             showLeftChannelDrawer -> showLeftChannelDrawer = false
             showRightSettingsDrawer -> showRightSettingsDrawer = false
+            touchLocked -> touchLocked = false
             else -> onBack()
         }
     }
@@ -378,7 +399,7 @@ fun LivePlayScreen(
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val code = ev.nativeKeyEvent.keyCode
-                if (pendingPasswordGroup != null) return@onPreviewKeyEvent false
+                if (pendingPasswordGroup != null || touchLocked) return@onPreviewKeyEvent false
 
                 // 数字键 0-9 直接选台
                 if (!showLeftChannelDrawer && !showRightSettingsDrawer &&
@@ -428,7 +449,7 @@ fun LivePlayScreen(
     ) {
         ComposeVideoPlayer(
             engine = engine,
-            enableTouchGestures = !showLeftChannelDrawer && !showRightSettingsDrawer,
+            enableTouchGestures = !touchLocked && !showLeftChannelDrawer && !showRightSettingsDrawer,
             onSingleTap = {
                 if (showLeftChannelDrawer || showRightSettingsDrawer) {
                     showLeftChannelDrawer = false
@@ -478,7 +499,7 @@ fun LivePlayScreen(
 
         // 底部频道信息横幅
         AnimatedVisibility(
-            visible = showInfoBanner && !showLeftChannelDrawer && !showRightSettingsDrawer,
+            visible = showInfoBanner && !touchLocked && !showLeftChannelDrawer && !showRightSettingsDrawer,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -531,6 +552,9 @@ fun LivePlayScreen(
                             color = Color(0x88FFFFFF),
                             fontSize = 11.sp
                         )
+                    }
+                    if (isMobile && uiState.errorMsg.isNullOrEmpty()) {
+                        OsdAction("锁屏", Icons.Default.Lock, onClick = ::lockTouch)
                     }
                 }
             }
@@ -704,6 +728,9 @@ fun LivePlayScreen(
             ) {
                 Text("直播播放设置", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
 
+                if (isMobile && uiState.errorMsg.isNullOrEmpty()) {
+                    TvActionButton("锁屏", onClick = ::lockTouch, icon = Icons.Default.Lock, modifier = Modifier.fillMaxWidth())
+                }
                 if (ch != null && ch.sourceNum > 1) {
                     TvActionButton(
                         text = "切换线路 (${ch.sourceIndex + 1}/${ch.sourceNum})",
@@ -768,6 +795,7 @@ fun LivePlayScreen(
                 )
             }
         }
+        if (touchLocked) PlayerUnlockOverlay { touchLocked = false }
     }
 
     // 加密分组密码验证弹窗

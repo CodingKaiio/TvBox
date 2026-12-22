@@ -19,6 +19,9 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.orhanobut.hawk.Hawk
 import com.quick.tvbox.base.App
 import com.quick.tvbox.cache.CacheManager
+import com.quick.tvbox.download.PlaybackPriority
+import com.quick.tvbox.download.playbackBudget
+import com.quick.tvbox.download.watchedKey
 import com.quick.tvbox.player.exo.ExoTrackNameProvider
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.HawkUtils
@@ -33,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -131,6 +135,31 @@ class ExoPlayerEngine(context: Context) {
     private var progressTicker: Job? = null
     private var installedProgressKey: String? = null
     private var completionDelivered = false
+    var isSeekingByUser = false
+
+    init {
+        // 共享引擎覆盖小窗、全屏、后台播放和直播。仅播放时轮询缓冲，所有播放器读操作留在主线程。
+        scope.launch {
+            uiState.collectLatest { state ->
+                val local = state.currentUrl.takeIf { it.startsWith("file:") || it.startsWith('/') }
+                do {
+                    val buffered = getBufferedPosition()
+                    val duration = getDuration()
+                    val mode = playbackBudget(
+                        busy = state.isResolving || state.isBuffering,
+                        playing = state.isPlaying,
+                        local = local != null,
+                        fullyBuffered = duration > 0L && buffered >= duration,
+                        bufferedMs = buffered - getCurrentPosition(), speed = state.speed,
+                        previous = PlaybackPriority.budget.value
+                    )
+                    PlaybackPriority.update(mode, local)
+                    if (!state.isPlaying || local != null) break
+                    delay(1000L)
+                } while (isActive)
+            }
+        }
+    }
 
     fun ownsPlayback(owner: Any): Boolean = binding?.owner === owner
 
@@ -184,10 +213,11 @@ class ExoPlayerEngine(context: Context) {
         }
     }
 
-    private fun writeProgress(key: String, position: Long?) {
+    private fun writeProgress(key: String, position: Long?, completed: Boolean = false) {
         scope.launch(progressIo) {
             runCatching {
                 if (position == null) CacheManager.delete(key, 0L) else CacheManager.save(key, position)
+                if (completed) CacheManager.save(watchedKey(key), true)
             }.onFailure { LOG.e(it) }
         }
     }
@@ -206,7 +236,7 @@ class ExoPlayerEngine(context: Context) {
         val key = installedProgressKey ?: return
         if (completionDelivered) return
         completionDelivered = true
-        writeProgress(key, null)
+        writeProgress(key, null, completed = true)
         binding?.onCompletion?.invoke()
     }
 

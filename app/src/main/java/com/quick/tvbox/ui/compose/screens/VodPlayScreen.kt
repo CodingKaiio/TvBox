@@ -1,7 +1,6 @@
 package com.quick.tvbox.ui.compose.screens
 
 import android.app.Activity
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -23,6 +22,7 @@ import com.quick.tvbox.cache.DownloadTaskEntity
 import com.quick.tvbox.cache.RoomDataManger
 import com.quick.tvbox.data.AppDataManager
 import com.quick.tvbox.download.OfflineDownloadManager
+import com.quick.tvbox.download.episodeProgressKey
 import com.quick.tvbox.player.compose.FullscreenVodPlayerContainer
 import com.quick.tvbox.player.compose.rememberEpisodeDownloads
 import com.quick.tvbox.player.engine.ExoPlayerEngine
@@ -47,8 +47,16 @@ internal class EpisodeRequest(
 ) {
     // 下载页的连播列表随增删重排，仍按文件路径续播。
     private val localList = sourceKey.isEmpty() && url.isNotBlank()
-    val progressKey = if (localList) "local_${Uri.encode(url)}" else "$sourceKey$vodId$flag$index"
+    val progressKey = episodeProgressKey(sourceKey, vodId, flag, index, url)
     val subtitleKey = if (localList) "$progressKey-subt" else "$sourceKey-$vodId-$flag-$index-$episodeName-subt"
+
+    // 旧任务键沿用低字节 MD5，预热和正式播放都要核对原字段。仅在 IO 调用。
+    fun localTask(getTask: (String) -> DownloadTaskEntity? = { AppDataManager.get().downloadTaskDao.getById(it) }): DownloadTaskEntity? {
+        if (sourceKey.isEmpty() || vodId.isNullOrEmpty()) return null
+        return getTask(OfflineDownloadManager.buildTaskId(sourceKey, vodId, flag, index))?.takeIf {
+            it.sourceKey == sourceKey && it.vodId == vodId && it.playFlag == flag && it.episodeIndex == index
+        }
+    }
 
     suspend fun resolve(
         isCurrent: () -> Boolean,
@@ -58,11 +66,7 @@ internal class EpisodeRequest(
     ) {
         val localUrl = if (sourceKey.isEmpty() || vodId.isNullOrEmpty()) null else withContext(Dispatchers.IO) {
             try {
-                val id = OfflineDownloadManager.buildTaskId(sourceKey, vodId, flag, index)
-                val task = getTask(id) ?: return@withContext null
-                // 旧任务键沿用低字节 MD5；核对原字段，不能因键碰撞播放另一条线路。
-                if (task.sourceKey != sourceKey || task.vodId != vodId || task.playFlag != flag ||
-                    task.episodeIndex != index) return@withContext null
+                val task = localTask(getTask) ?: return@withContext null
                 val file = OfflineDownloadManager.localEpisodeFile(task, verifySegments = true) ?: return@withContext null
                 URI("file", "", file.absolutePath, null).toASCIIString()
             } catch (e: CancellationException) {
@@ -101,9 +105,13 @@ internal class VodPlaybackSession(
         private set
     private var playingVod: VodInfo? = null
     private var episodeLookup: Job? = null
+    private var preload: Job? = null
+    private var outro: () -> Int = { 0 }
     private var localFallback: EpisodeRequest? = null
 
     private fun cancelEpisode() {
+        preload?.cancel()
+        preload = null
         episodeLookup?.cancel()
         episodeLookup = null
         localFallback = null
@@ -120,6 +128,7 @@ internal class VodPlaybackSession(
     )
 
     fun bind(outroSeconds: () -> Int, onCompletion: () -> Unit) {
+        outro = outroSeconds
         engine.bindPlayback(
             owner = this,
             onReplaced = {
@@ -170,9 +179,16 @@ internal class VodPlaybackSession(
     }
 
     private fun playInternal(media: ResolvedPlayMedia) {
+        preload?.cancel()
         engine.playResolved(this, media, introSeconds()) {
             (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false ||
                 Hawk.get(HawkConfig.BACKGROUND_PLAY_TYPE, 0) == 1
+        }
+        val info = playingVod ?: return
+        val host = activity ?: return
+        if (host !is LifecycleOwner) return
+        preload = scope.launch {
+            preloadNextEpisode(engine, this@VodPlaybackSession, host.applicationContext, host.lifecycle, info, media, outro)
         }
     }
 

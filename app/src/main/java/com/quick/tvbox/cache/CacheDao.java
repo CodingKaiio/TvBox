@@ -6,6 +6,7 @@ import androidx.room.Insert;
 import androidx.room.OnConflictStrategy;
 import androidx.room.Query;
 import androidx.room.Update;
+import java.util.List;
 
 /**
  * 类描述:
@@ -33,6 +34,9 @@ public interface CacheDao {
     //如果是一对多,这里可以写List<Cache>
     @Query("select *from cache where `key`=:key")
     Cache getCache(String key);
+
+    @Query("SELECT `key` FROM cache WHERE `key` IN (:keys)")
+    List<String> existingKeys(List<String> keys);
 
     //只能传递对象昂,删除时根据Cache中的主键 来比对的
     @Delete

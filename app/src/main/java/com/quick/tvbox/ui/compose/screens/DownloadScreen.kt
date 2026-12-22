@@ -1,6 +1,7 @@
 package com.quick.tvbox.ui.compose.screens
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -22,18 +23,18 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,9 +44,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,11 +59,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil3.compose.AsyncImage
 import com.quick.tvbox.bean.VodInfo
 import com.quick.tvbox.cache.DownloadTaskEntity
 import com.quick.tvbox.data.AppDataManager
 import com.quick.tvbox.download.OfflineDownloadManager
+import com.quick.tvbox.download.PlaybackPriority
+import com.quick.tvbox.download.watchedEpisodeIds
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
 import com.quick.tvbox.ui.compose.components.TvFilterChip
@@ -70,7 +76,7 @@ import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.image.TvBoxCoilLoader
 import com.quick.tvbox.ui.compose.navigation.NavSessionStore
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
-import com.quick.tvbox.ui.compose.theme.LocalTvBoxPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -87,7 +93,7 @@ fun DownloadScreen(
 ) {
     val context = LocalContext.current.applicationContext
     val isMobile = LocalIsMobile.current
-    val palette = LocalTvBoxPalette.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     LaunchedEffect(Unit) {
         OfflineDownloadManager.ensureInitialized()
@@ -103,30 +109,64 @@ fun DownloadScreen(
         allTasks.filter { it.status != DownloadTaskEntity.STATUS_COMPLETED }
     }
 
-    // 若当前存在下载中队列且尚无已完成项，默认聚焦到「下载队列」Tab
-    var activeTab by remember { mutableIntStateOf(0) }
-    var autoSelectedInitialTab by remember { mutableIntStateOf(0) }
-    LaunchedEffect(completedTasks.size, queueTasks.size) {
-        if (autoSelectedInitialTab == 0 && (completedTasks.isNotEmpty() || queueTasks.isNotEmpty())) {
-            autoSelectedInitialTab = 1
-            if (completedTasks.isEmpty() && queueTasks.isNotEmpty()) {
-                activeTab = 1
+    val series = remember(completedTasks) { downloadSeries(completedTasks) }
+    var watched by remember { mutableStateOf(emptySet<String>()) }
+    // Room 的队列进度频繁变动；仅已完成记录变化或从播放器返回时读取观看历史。
+    LaunchedEffect(lifecycle, completedTasks) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            watched = if (completedTasks.isEmpty()) emptySet() else try {
+                watchedEpisodeIds(completedTasks)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                emptySet()
             }
         }
     }
 
-    var usedBytes by remember { mutableLongStateOf(0L) }
-    var availBytes by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(allTasks.size, completedTasks.size) {
-        val (u, a) = withContext(Dispatchers.IO) { OfflineDownloadManager.getStorageSummary() }
-        usedBytes = u
-        availBytes = a
+    val completedState = rememberLazyListState()
+    val queueState = rememberLazyListState()
+    var expanded by rememberSaveable { mutableStateOf(mapOf<String, Boolean>()) }
+    var savedTab by rememberSaveable { mutableIntStateOf(-1) }
+    val activeTab = if (savedTab >= 0) savedTab else if (completedTasks.isEmpty() && queueTasks.isNotEmpty()) 1 else 0
+    LaunchedEffect(allTasks.isNotEmpty()) {
+        if (savedTab < 0 && allTasks.isNotEmpty()) savedTab = activeTab
     }
 
-    val expandedSeriesMap = remember { mutableStateMapOf<Pair<String, String>, Boolean>() }
+    var usedBytes by remember { mutableLongStateOf(0L) }
+    var availBytes by remember { mutableLongStateOf(0L) }
+    var rootPath by remember { mutableStateOf("") }
+    LaunchedEffect(allTasks.size, completedTasks.size) {
+        withContext(Dispatchers.IO) {
+            runCatching { OfflineDownloadManager.getDownloadRootDir().absolutePath }.getOrNull()
+        }?.let { rootPath = it }
+        val summary = withContext(Dispatchers.IO) {
+            runCatching { OfflineDownloadManager.getStorageSummary() }.getOrNull()
+        } ?: return@LaunchedEffect
+        usedBytes = summary.first
+        availBytes = summary.second
+    }
+
+    var folder by remember { mutableStateOf<DownloadFolder?>(null) }
+    var selection by remember { mutableStateOf<Set<DownloadTaskEntity>?>(null) }
     var deleteSelection by remember { mutableStateOf<List<DownloadTaskEntity>?>(null) }
     var playSelection by remember { mutableStateOf<DownloadTaskEntity?>(null) }
     var missingEpisode by remember { mutableStateOf<DownloadTaskEntity?>(null) }
+
+    BackHandler(enabled = selection != null) { selection = null }
+    LaunchedEffect(completedTasks) {
+        selection = selection?.intersect(completedTasks.toHashSet())?.takeIf { completedTasks.isNotEmpty() }
+    }
+
+    fun select(episodes: List<DownloadTaskEntity>) {
+        playSelection = null
+        selection = selection.orEmpty().toggleDownloads(episodes)
+    }
+
+    fun browse(task: DownloadTaskEntity?) {
+        playSelection = null
+        folder = DownloadFolder(task)
+    }
 
     LaunchedEffect(playSelection, activeTab) {
         val startTask = playSelection ?: return@LaunchedEffect
@@ -147,34 +187,22 @@ fun DownloadScreen(
     }
 
     missingEpisode?.let { MissingEpisodeDialog(it) { missingEpisode = null } }
+    folder?.let { DownloadFilesDialog(it, allTasks) { folder = null } }
     deleteSelection?.let { episodes ->
-        val first = episodes.first()
-        TvAdaptiveDialog(
-            title = "删除已缓存剧集？",
-            width = 420.dp,
-            dismissLabel = "取消",
-            onDismiss = { deleteSelection = null }
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "《${first.vodName}》 · ${first.sourceName}", color = Color.White,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp
-                )
-                Text(
-                    text = "仅删除当前已缓存的 ${episodes.size} 集及其本地文件，下载队列中的任务不受影响。",
-                    color = Color(0xCCFFFFFF), fontSize = 14.sp
-                )
-                TvActionButton(
-                    text = "确认删除 ${episodes.size} 集", icon = Icons.Default.Delete, compact = true,
-                    onClick = {
-                        deleteSelection = null
-                        OfflineDownloadManager.deleteCompletedSeries(episodes) { deleted ->
-                            val message = if (deleted == episodes.size) "已删除 $deleted 集缓存"
-                                else "已删除 $deleted 集，其余缓存已变更或无法删除"
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                )
+        DeleteDownloadsDialog(episodes, onDismiss = { deleteSelection = null }) {
+            deleteSelection = null
+            selection = null
+            if (episodes.first().status == DownloadTaskEntity.STATUS_COMPLETED) {
+                OfflineDownloadManager.deleteCompletedEpisodes(episodes) { deleted ->
+                    val result = if (deleted == episodes.size) "已删除 $deleted 集缓存" else
+                        "已删除 $deleted 集，${episodes.size - deleted} 集未删除：正在播放、记录已变更或文件不可写"
+                    Toast.makeText(context, result, Toast.LENGTH_LONG).show()
+                }
+            } else {
+                OfflineDownloadManager.deleteTask(episodes.first().taskId) { deleted ->
+                    val result = if (deleted) "已删除下载任务" else "删除失败：正在播放、任务状态已变更或文件不可写"
+                    Toast.makeText(context, result, Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -206,12 +234,14 @@ fun DownloadScreen(
                 modifier = Modifier.weight(1f)
             ) {
                 if (showBackButton) {
-                    TvActionButton(
-                        text = "返回",
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        compact = true,
-                        onClick = onBack
-                    )
+                    val back = { if (selection != null) selection = null else onBack() }
+                    if (isMobile) {
+                        IconButton(onClick = back) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White)
+                        }
+                    } else {
+                        TvActionButton("返回", back, icon = Icons.AutoMirrored.Filled.ArrowBack, compact = true)
+                    }
                 }
                 Column {
                     Text(
@@ -220,46 +250,52 @@ fun DownloadScreen(
                         fontSize = if (isMobile) 19.sp else 20.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = "已用 ${OfflineDownloadManager.formatBytes(usedBytes)} · 剩余 ${OfflineDownloadManager.formatBytes(availBytes)}",
-                        color = Color(0x99FFFFFF),
-                        fontSize = 11.sp
-                    )
+                    if (!isMobile || !showBackButton) StorageSummary(usedBytes, availBytes)
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (activeTab == 0 && completedTasks.isNotEmpty() && selection == null) {
+                    TvActionButton("批量管理", { select(emptyList()) }, compact = true)
+                }
                 DownloadThreadsButton()
                 if (!isMobile && queueTasks.isNotEmpty()) queueActions()
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Tab 切换栏
-        val groupedCompleted = remember(completedTasks) {
-            completedTasks.groupBy { it.sourceKey to it.vodId }
-        }
+        if (isMobile && showBackButton) StorageSummary(usedBytes, availBytes)
+        Spacer(Modifier.height(8.dp))
+        DownloadDirectoryButton(rootPath) { browse(null) }
+        Spacer(Modifier.height(10.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            TvFilterChip(
-                text = "已缓存 (${groupedCompleted.size}部 / ${completedTasks.size}集)",
-                selected = activeTab == 0,
-                onClick = { activeTab = 0 }
-            )
-            TvFilterChip(
-                text = "下载队列 (${queueTasks.size})",
-                selected = activeTab == 1,
-                onClick = { activeTab = 1 }
-            )
+            val selected = selection
+            if (selected != null) {
+                TvActionButton(if (selected.size == completedTasks.size) "清空选择" else "全选",
+                    { select(completedTasks) }, compact = true)
+                TvActionButton("删除 ${selected.size} 集", { deleteSelection = selected.toList() },
+                    enabled = selected.isNotEmpty(), selected = selected.isNotEmpty(), compact = true)
+                TvActionButton("取消", { selection = null }, compact = true)
+            } else {
+                TvFilterChip(
+                    text = "已缓存 (${series.size}部 / ${completedTasks.size}集)",
+                    selected = activeTab == 0, onClick = { savedTab = 0 },
+                    modifier = if (isMobile) Modifier.weight(1.25f) else Modifier
+                )
+                TvFilterChip(
+                    text = "下载队列 (${queueTasks.size})",
+                    selected = activeTab == 1, onClick = { savedTab = 1 },
+                    modifier = if (isMobile) Modifier.weight(1f) else Modifier
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
         if (activeTab == 0) {
-            if (groupedCompleted.isEmpty()) {
+            if (series.isEmpty()) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
@@ -275,152 +311,13 @@ fun DownloadScreen(
                     }
                 }
             } else {
-                val seriesEntries = remember(groupedCompleted) { groupedCompleted.entries.toList() }
-                val posterPlaceholder = remember { ColorPainter(Color(0xFF1B1F2E)) }
-
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 20.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(seriesEntries, key = { it.key }) { (seriesKey, episodes) ->
-                        val sortedEps = remember(episodes) {
-                            episodes.sortedWith(compareBy({ it.playFlag }, { it.episodeIndex }))
-                        }
-                        val first = sortedEps.first()
-                        val totalSeriesBytes = remember(sortedEps) { sortedEps.sumOf { it.downloadedBytes.coerceAtLeast(0L) } }
-                        val isExpanded = expandedSeriesMap[seriesKey] ?: (seriesEntries.size <= 3)
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xCC181B28))
-                                .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(12.dp))
-                                .padding(12.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                AsyncImage(
-                                    model = TvBoxCoilLoader.wrapModel(first.vodPic),
-                                    contentDescription = first.vodName,
-                                    contentScale = ContentScale.Crop,
-                                    placeholder = posterPlaceholder,
-                                    error = posterPlaceholder,
-                                    modifier = Modifier
-                                        .width(56.dp)
-                                        .aspectRatio(0.72f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                )
-
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(
-                                        text = first.vodName,
-                                        color = Color.White,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "站源：${first.sourceName}  ·  共缓存 ${sortedEps.size} 集  ·  ${OfflineDownloadManager.formatBytes(totalSeriesBytes)}",
-                                        color = Color(0xAAFFFFFF),
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                TvActionButton(
-                                    text = if (isExpanded) "收起" else "选集",
-                                    icon = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                    compact = true,
-                                    onClick = { expandedSeriesMap[seriesKey] = !isExpanded }
-                                )
-                                TvActionButton(
-                                    text = "删剧",
-                                    icon = Icons.Default.Delete,
-                                    compact = true,
-                                    onClick = {
-                                        playSelection = null
-                                        deleteSelection = sortedEps
-                                    }
-                                )
-                            }
-
-                            if (isExpanded) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    sortedEps.forEachIndexed { index, epTask ->
-                                        if (first.playFlag != sortedEps.last().playFlag &&
-                                            sortedEps.getOrNull(index - 1)?.playFlag != epTask.playFlag) {
-                                            Text(epTask.playFlag.ifBlank { "默认线路" }, color = Color.LightGray,
-                                                fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            TvFocusableSurface(
-                                                onClick = { playSelection = epTask },
-                                                focusScale = 1.01f,
-                                                defaultBg = Color(0xFF222638),
-                                                focusedBg = palette.primary,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    modifier = Modifier.fillMaxWidth()
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        modifier = Modifier.weight(1f)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.PlayArrow,
-                                                            contentDescription = null,
-                                                            tint = Color.White,
-                                                            modifier = Modifier.size(16.dp)
-                                                        )
-                                                        Text(
-                                                            text = epTask.episodeName,
-                                                            color = Color.White,
-                                                            fontSize = 13.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                    val fmtBadge = if (epTask.streamType == DownloadTaskEntity.STREAM_HLS) "HLS" else "MP4"
-                                                    Text(
-                                                        text = "$fmtBadge · ${OfflineDownloadManager.formatBytes(epTask.downloadedBytes)}",
-                                                        color = Color(0xAAFFFFFF),
-                                                        fontSize = 11.sp
-                                                    )
-                                                }
-                                            }
-                                            TvActionButton(
-                                                text = "删",
-                                                icon = Icons.Default.Delete,
-                                                compact = true,
-                                                onClick = { OfflineDownloadManager.deleteTask(epTask.taskId) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                CompletedDownloads(
+                    series = series, listState = completedState, expanded = expanded,
+                    onExpand = { key, open -> expanded = expanded + (key to open) },
+                    watched = watched, selection = selection, onSelect = ::select,
+                    onDelete = { playSelection = null; deleteSelection = it },
+                    onPlay = { playSelection = it }, onFiles = ::browse
+                )
             }
         } else {
             // 下载队列 Tab
@@ -433,8 +330,15 @@ fun DownloadScreen(
                     queueActions()
                     Spacer(Modifier.height(8.dp))
                 }
+                val limited by PlaybackPriority.limited.collectAsState()
+                Text(
+                    if (limited) "播放优先中 · 下载已限速，缓冲不足时会暂缓" else "播放视频时，下载会自动限速让路",
+                    color = if (limited) Color(0xFFFFD54F) else Color.LightGray, fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
                 val posterPlaceholder = remember { ColorPainter(Color(0xFF1B1F2E)) }
                 LazyColumn(
+                    state = queueState,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 20.dp),
                     modifier = Modifier.fillMaxSize()
@@ -446,13 +350,22 @@ fun DownloadScreen(
                             onPause = { OfflineDownloadManager.pauseTask(task.taskId) },
                             onResume = { OfflineDownloadManager.resumeTask(task.taskId) },
                             onRetry = { OfflineDownloadManager.retryTask(task.taskId) },
-                            onDelete = { OfflineDownloadManager.deleteTask(task.taskId) }
+                            onFiles = { browse(task) },
+                            onDelete = { deleteSelection = listOf(task) }
                         )
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun StorageSummary(used: Long, available: Long) {
+    Text(
+        text = "已用 ${OfflineDownloadManager.formatBytes(used)} · 剩余 ${OfflineDownloadManager.formatBytes(available)}",
+        color = Color(0x99FFFFFF), fontSize = 11.sp
+    )
 }
 
 @Composable
@@ -482,6 +395,7 @@ private fun DownloadQueueItemCard(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRetry: () -> Unit,
+    onFiles: () -> Unit,
     onDelete: () -> Unit
 ) {
     val statusText = when (task.status) {
@@ -495,7 +409,8 @@ private fun DownloadQueueItemCard(
             } else {
                 "${OfflineDownloadManager.formatBytes(task.downloadedBytes)} · "
             }
-            "$segPart${OfflineDownloadManager.formatSpeed(task.speedBytesPerSec)}"
+            val eta = task.remainingTime()?.let { " · 约剩 $it" }.orEmpty()
+            "$segPart${OfflineDownloadManager.formatSpeed(task.speedBytesPerSec)}$eta"
         }
         DownloadTaskEntity.STATUS_PAUSED -> "已暂停 (${task.progressPermille / 10}%)"
         DownloadTaskEntity.STATUS_FAILED -> "失败：${task.errorMsg.ifBlank { "网络异常" }}"
@@ -540,7 +455,7 @@ private fun DownloadQueueItemCard(
                 modifier = Modifier.weight(1f)
             ) {
                 Text(
-                    text = "${task.vodName} · ${task.episodeName}",
+                    text = "${task.vodName} · ${task.episodeLabel}",
                     color = Color.White,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -548,14 +463,22 @@ private fun DownloadQueueItemCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "[${task.sourceName} / ${task.playFlag}]  $statusText",
-                    color = statusColor,
+                    text = "${task.sourceName} / ${task.playFlag}",
+                    color = Color.LightGray,
                     fontSize = 12.sp,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-
+        }
+        Text(statusText, color = statusColor, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        LinearProgressIndicator(
+            progress = { task.progressFraction },
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = Color(0x33FFFFFF),
+            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when (task.status) {
                 DownloadTaskEntity.STATUS_QUEUED,
                 DownloadTaskEntity.STATUS_RESOLVING,
@@ -587,23 +510,9 @@ private fun DownloadQueueItemCard(
                 }
             }
 
-            TvActionButton(
-                text = "删",
-                icon = Icons.Default.Delete,
-                compact = true,
-                onClick = onDelete
-            )
+            TvActionButton("路径", onFiles, compact = true)
+            TvActionButton("删除", onDelete, icon = Icons.Default.Delete, compact = true)
         }
-
-        LinearProgressIndicator(
-            progress = { task.progressFraction },
-            color = MaterialTheme.colorScheme.primary,
-            trackColor = Color(0x33FFFFFF),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(5.dp)
-                .clip(RoundedCornerShape(3.dp))
-        )
     }
 }
 

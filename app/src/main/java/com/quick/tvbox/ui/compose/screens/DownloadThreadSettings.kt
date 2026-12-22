@@ -54,7 +54,7 @@ internal fun DownloadThreadSettings(entry: @Composable (label: String, onClick: 
             val columns = if (maxWidth < 280.dp) 2 else 4
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "仅对新开始或暂停后恢复的下载生效。直链不支持分片时，仍使用单线程下载。",
+                    "设置每集并发上限，新任务或恢复下载时生效。弱网自动降速，播放时优先保证缓冲。不支持分片的直链使用单线程。",
                     color = Color(0xCCFFFFFF), fontSize = 13.sp
                 )
                 for (row in DOWNLOAD_THREAD_RANGE.chunked(columns)) {

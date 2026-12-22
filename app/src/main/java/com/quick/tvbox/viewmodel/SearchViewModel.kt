@@ -41,7 +41,7 @@ internal class SearchSession(
 ) {
     val config = WeakReference(config)
     val pending = keys.toMutableSet()
-    val hits = mutableStateListOf<Movie.Video>()
+    val results = SearchResults(mutableStateListOf(), mutableStateListOf())
     var remaining by mutableIntStateOf(pending.size)
         private set
     var failures by mutableIntStateOf(0)
@@ -49,7 +49,7 @@ internal class SearchSession(
 
     fun complete(key: String, videos: List<Movie.Video>?) {
         if (!pending.remove(key)) return
-        if (videos == null) failures++ else hits.addAll(videos)
+        if (videos == null) failures++ else results.addSite(key, videos)
         remaining = pending.size
     }
 }

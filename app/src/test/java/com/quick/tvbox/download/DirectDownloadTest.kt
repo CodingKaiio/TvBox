@@ -130,7 +130,7 @@ class DirectDownloadTest {
     }
 
     @Test fun sameSizeReplacementAndRejectedResumeNeverAppendToOldFile() = runBlocking {
-        for (reason in listOf("replacement", "rejected", "conflict")) {
+        for (reason in listOf("replacement", "rejected", "unsupported", "conflict")) {
             val part = files.newFile("$reason.part").apply { writeText("stale") }
             val metadata = files.newFile("$reason.part.validator").apply { writeText("\"old\"") }
             val ranges = mutableListOf<String?>()
@@ -139,7 +139,11 @@ class DirectDownloadTest {
                 if (req.header("Range") == null) response(req, 200, data)
                 else {
                     assertEquals("\"old\"", req.header("If-Range"))
-                    if (reason == "rejected") response(req, 400, byteArrayOf()) else ranged(req)
+                    when (reason) {
+                        "rejected" -> response(req, 400, byteArrayOf())
+                        "unsupported" -> response(req, 501, byteArrayOf())
+                        else -> ranged(req)
+                    }
                 }
             }
             transfer.transfer(if (reason == "replacement") source else null, 6)
@@ -160,6 +164,23 @@ class DirectDownloadTest {
             ranged(req)
         }.transfer(source, 2)
         assertEquals(2, attempts.get())
+        assertArrayEquals(data, part.readBytes())
+    }
+
+    @Test fun sequentialDisconnectResumesWrittenPrefixAndKeepsValidator() = runBlocking {
+        val part = files.newFile("single.part")
+        val ranges = mutableListOf<String?>()
+        download(part) { req ->
+            ranges.add(req.header("Range"))
+            if (ranges.size == 1) {
+                val partial = ResponseBody.create(null, source.total, okio.Buffer().write(data, 0, 1024))
+                response(req, 200, byteArrayOf()).newBuilder().body(partial).build()
+            } else {
+                assertEquals(source.validator, req.header("If-Range"))
+                ranged(req)
+            }
+        }.transfer(null, 4)
+        assertEquals(listOf(null, "bytes=1024-"), ranges)
         assertArrayEquals(data, part.readBytes())
     }
 

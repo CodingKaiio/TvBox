@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.quick.tvbox.player.engine.ExoPlayerEngine
+import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
@@ -67,7 +69,7 @@ internal fun PreviewVodPlayer(
 ) {
     VodPlayerControls(engine, onBack, modifier, onFullscreen, onEpisodes, episodesOpen) { transport, toggleControls ->
         ComposeVideoPlayer(
-            engine = engine, modifier = Modifier.fillMaxSize(), transport = transport,
+            engine = engine, modifier = Modifier.fillMaxSize(), transport = transport, preview = true,
             externalSubtitlePath = externalSubtitlePath, subtitleCacheKey = subtitleCacheKey,
             onSingleTap = toggleControls
         )
@@ -110,10 +112,19 @@ internal fun VodPlayerControls(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val scanning = transport.direction != null
     val interacting = scanning || transport.scrubPosition != null || transport.draggingVideo
+    DisposableEffect(engine, interacting) {
+        engine.isSeekingByUser = interacting
+        onDispose { engine.isSeekingByUser = false }
+    }
 
     fun hide() {
         if (focused && !surfaceFocused) surface.requestFocus()
         transport.visible = false
+    }
+
+    fun unlock() {
+        transport.touchLocked = false
+        transport.show()
     }
 
     fun focusAction(target: FocusRequester) {
@@ -121,10 +132,14 @@ internal fun VodPlayerControls(
     }
 
     LifecycleStartEffect(transport) {
-        onStopOrDispose { transport.finish() }
+        onStopOrDispose {
+            transport.finish()
+            transport.touchLocked = false
+        }
     }
-    LaunchedEffect(windowFocused, modal, state.isEnded) {
+    LaunchedEffect(windowFocused, modal, state.isEnded, state.errorMsg) {
         if (!windowFocused || modal || state.isEnded) transport.finish()
+        if (transport.touchLocked && !state.errorMsg.isNullOrEmpty()) unlock()
         if (state.isEnded) transport.show()
     }
     LaunchedEffect(Unit) { if (!preview || !mobile) surface.requestFocus() }
@@ -139,6 +154,7 @@ internal fun VodPlayerControls(
     }
     BackHandler(enabled = !modal && (!preview || (focused && !surfaceFocused) || scanning)) {
         when {
+            transport.touchLocked -> unlock()
             scanning -> transport.finish()
             preview -> surface.requestFocus()
             transport.visible -> hide()
@@ -158,6 +174,7 @@ internal fun VodPlayerControls(
             if (modal) return@onPreviewKeyEvent false
             val event = key.nativeKeyEvent
             val code = event.keyCode
+            if (code == KeyEvent.KEYCODE_BACK || transport.touchLocked) return@onPreviewKeyEvent false
             val down = event.action == KeyEvent.ACTION_DOWN
             val side = when (code) {
                 KeyEvent.KEYCODE_MEDIA_REWIND -> SeekDirection.BACK
@@ -176,7 +193,7 @@ internal fun VodPlayerControls(
                 val index = HOLD_SPEEDS.indexOf(transport.rate)
                 if (code == KeyEvent.KEYCODE_DPAD_UP) transport.changeRate(index + 1)
                 if (code == KeyEvent.KEYCODE_DPAD_DOWN) transport.changeRate(index - 1)
-                return@onPreviewKeyEvent code != KeyEvent.KEYCODE_BACK
+                return@onPreviewKeyEvent true
             }
             when {
                 code == KeyEvent.KEYCODE_MEDIA_NEXT && onOfflineNext != null -> {
@@ -216,7 +233,9 @@ internal fun VodPlayerControls(
         Box(Modifier.fillMaxSize().focusRequester(surface).onFocusChanged { surfaceFocused = it.isFocused }.focusable()) {
             video(transport) { if (transport.visible) hide() else transport.show() }
         }
-        AnimatedVisibility(
+        if (transport.touchLocked) {
+            PlayerUnlockOverlay(::unlock)
+        } else AnimatedVisibility(
             visible = transport.visible && !episodesOpen,
             modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()
         ) {
@@ -242,6 +261,13 @@ internal fun VodPlayerControls(
                         maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = if (preview) 14.sp else 18.sp,
                         fontWeight = FontWeight.SemiBold)
                     if (!preview) {
+                        if (mobile && !interacting && state.errorMsg.isNullOrEmpty()) {
+                            OsdAction("锁屏", Icons.Default.Lock) {
+                                transport.finish()
+                                hide()
+                                transport.touchLocked = true
+                            }
+                        }
                         header()
                         if (!compact) OsdClock()
                     } else if (!mobile) {
@@ -302,6 +328,28 @@ internal fun VodPlayerControls(
         }
     }
     if (speedDialog) SpeedDialog(transport, state.speed) { speedDialog = false }
+}
+
+/** 点播与直播共用。锁定后轻触只唤出按钮，不能直接恢复播控；系统返回始终可解锁。 */
+@Composable
+internal fun PlayerUnlockOverlay(onUnlock: () -> Unit) {
+    var reveal by remember { mutableIntStateOf(1) }
+    LaunchedEffect(reveal) {
+        if (reveal > 0) {
+            delay(3500)
+            reveal = 0
+        }
+    }
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeContent).padding(horizontal = 16.dp)) {
+        Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { reveal++ } })
+        if (reveal > 0) {
+            TvActionButton("解锁", onClick = onUnlock, icon = Icons.Default.LockOpen, isPrimaryHero = true,
+                modifier = Modifier.align(Alignment.CenterStart).heightIn(min = 48.dp))
+            Text("已锁屏 · 轻触画面显示解锁按钮，或按返回键解锁", color = Color.White, fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                    .background(Color(0xB0000000), CircleShape).padding(horizontal = 14.dp, vertical = 8.dp))
+        }
+    }
 }
 
 @Composable
@@ -418,13 +466,14 @@ private fun Timeline(transport: VodTransport, modifier: Modifier) {
             try {
                 transport.scrubPosition = positionAt(down.position.x)
                 while (true) {
-                    val pointer = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    val pointer = awaitPointerEvent().changes.singleOrNull()?.takeIf { it.id == down.id } ?: break
                     if (pointer.isConsumed) break
+                    val released = pointer.changedToUp()
                     pointer.consume()
                     val requested = positionAt(pointer.position.x)
                     transport.scrubPosition = requested
                     if (!pointer.pressed) {
-                        if (transport.canSeek && transport.direction == null) engine.seekTo(requested)
+                        if (released && transport.canSeek && transport.direction == null) engine.seekTo(requested)
                         break
                     }
                 }

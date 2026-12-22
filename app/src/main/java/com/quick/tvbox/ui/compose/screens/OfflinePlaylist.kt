@@ -31,6 +31,8 @@ internal class OfflinePlaylist private constructor(
         playIndex = position % playGroupCount
     }
 
+    fun preloadTask(position: Int): DownloadTaskEntity? = entries.getOrNull(position)
+
     /** 点选只校验目标；手动前后切集和自动连播都跳过已丢失的文件，不循环。 */
     suspend fun playablePosition(position: Int, step: Int): Int? {
         if (position !in entries.indices || step !in -1..1) return null

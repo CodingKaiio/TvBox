@@ -82,9 +82,25 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.quick.tvbox.ui.compose.image.TvBoxCoilLoader
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
+import com.quick.tvbox.ui.compose.theme.LocalLowMemoryMode
 import com.quick.tvbox.ui.compose.theme.LocalTvBoxPalette
 
 private val RATING_NOTE_REGEX = Regex("^\\d(\\.\\d)?分?$")
+
+/** 低配置电视跳过缩放动画和对应图层，焦点边框、底色、文字和按键处理保持不变。 */
+@Composable
+private fun Modifier.focusZoom(focused: Boolean, factor: Float, duration: Int, label: String): Modifier {
+    if (LocalLowMemoryMode.current) return this
+    val scale by animateFloatAsState(
+        targetValue = if (focused) factor else 1f,
+        animationSpec = tween(durationMillis = duration),
+        label = label
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
 
 /**
  * 兼顾电视遥控器（D-Pad 焦点悬浮置顶放大 + 极光高亮白框）与手机触屏（无粘滞点击 + 长按）的通用可聚焦容器。
@@ -109,11 +125,6 @@ fun TvFocusableSurface(
 ) {
     val palette = LocalTvBoxPalette.current
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused && enabled) focusScale else 1.0f,
-        animationSpec = tween(durationMillis = 130),
-        label = "tvFocusScale"
-    )
     val interactionSource = remember { MutableInteractionSource() }
 
     val bg = when {
@@ -137,10 +148,7 @@ fun TvFocusableSurface(
     Box(
         modifier = modifier
             .zIndex(if (isFocused) 1f else 0f)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .focusZoom(isFocused && enabled, focusScale, 130, "tvFocusScale")
             .onFocusChanged { state ->
                 isFocused = state.isFocused
             }
@@ -264,21 +272,13 @@ fun TvChannelTab(
     val palette = LocalTvBoxPalette.current
     val isMobile = LocalIsMobile.current
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.08f else 1.0f,
-        animationSpec = tween(durationMillis = 130),
-        label = "channelTabScale"
-    )
     val interactionSource = remember { MutableInteractionSource() }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .zIndex(if (isFocused) 1f else 0f)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .focusZoom(isFocused, 1.08f, 130, "channelTabScale")
             .onFocusChanged { isFocused = it.isFocused }
             .clip(RoundedCornerShape(20.dp))
             .background(
@@ -388,11 +388,6 @@ fun MediaPosterCard(
     val palette = LocalTvBoxPalette.current
     val isMobile = LocalIsMobile.current
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.06f else 1.0f,
-        animationSpec = tween(durationMillis = 135),
-        label = "posterFocusScale"
-    )
     val interactionSource = remember { MutableInteractionSource() }
     val cleanNote = note?.trim().orEmpty()
     val isRatingScore = remember(cleanNote) {
@@ -402,10 +397,7 @@ fun MediaPosterCard(
     Column(
         modifier = modifier
             .zIndex(if (isFocused) 1f else 0f)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .focusZoom(isFocused, 1.06f, 135, "posterFocusScale")
             .onFocusChanged { isFocused = it.isFocused }
             .onKeyEvent { keyEvent ->
                 if (onLongClick != null && keyEvent.type == KeyEventType.KeyDown &&
