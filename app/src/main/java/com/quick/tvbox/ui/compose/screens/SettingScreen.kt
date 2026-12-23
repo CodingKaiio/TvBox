@@ -255,7 +255,7 @@ fun SettingScreen(
                     item {
                         SettingRowItem(
                             title = "直播订阅",
-                            value = sourceLabel(liveUrl).ifEmpty { "使用内置直播源，或选择本地 TXT / M3U 文件" },
+                            value = sourceLabel(liveUrl).ifEmpty { "内置频道与点播订阅合并选台" },
                             onClick = {
                                 liveDraft = liveUrl
                                 liveFailure = null
@@ -424,7 +424,7 @@ fun SettingScreen(
                     }
                     item {
                         SettingRowItem(
-                            title = "首页推荐内容来源",
+                            title = if (isMobile) "首页推荐内容来源" else "点播默认栏目",
                             value = HistoryHelper.getHomeRecName(homeRec),
                             onClick = {
                                 homeRec = (homeRec + 1) % 3
@@ -434,8 +434,8 @@ fun SettingScreen(
                     }
                     item {
                         SettingRowItem(
-                            title = "首页推荐排版样式",
-                            value = if (homeRecGrid) "${if (isMobile) 3 else 5} 列海报网格" else "单行横向海报流",
+                            title = if (isMobile) "首页推荐排版样式" else "点播推荐排版样式",
+                            value = if (homeRecGrid) "${if (isMobile) 3 else 4} 列海报网格" else "单行横向海报流",
                             onClick = {
                                 homeRecGrid = !homeRecGrid
                                 Hawk.put(HawkConfig.HOME_REC_STYLE, homeRecGrid)
@@ -465,7 +465,7 @@ fun SettingScreen(
                     if (!isMobile) {
                         item {
                             SettingRowItem(
-                                title = "首页顶栏显示当前站点名称",
+                                title = "点播顶栏显示当前站点名称",
                                 value = if (showSourceHeader) "显示" else "隐藏",
                                 onClick = {
                                     showSourceHeader = !showSourceHeader
@@ -757,7 +757,7 @@ fun SettingScreen(
                         liveUrl = newUrl
                         saveUrlWithHistory(HawkConfig.LIVE_URL, HawkConfig.LIVE_HISTORY, newUrl)
                         activeModal = SettingModal.NONE
-                        val label = if (groups.isEmpty()) "已恢复内置直播源" else "已加载 ${groups.sumOf { it.liveChannels.size }} 个频道"
+                        val label = if (groups.isEmpty()) "已移除独立直播订阅" else "已读取 ${groups.sumOf { it.liveChannels.size }} 个频道，将合并到频道表"
                         Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
                         if (configureLive) onBack()
                     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -773,8 +773,8 @@ fun SettingScreen(
                 }
             } else {
                 UrlInputWithQrDialog(
-                    title = "直播订阅", initialValue = liveDraft, hint = "支持 HTTP(S) 或 clan://localhost/TVBox/live.txt 等 TXT、M3U 列表，留空恢复内置直播源",
-                    extensions = setOf("txt", "m3u", "m3u8"), error = liveFailure,
+                    title = "直播订阅", initialValue = liveDraft, hint = "支持 TXT、M3U 和含 lives 的 JSON。自动并入同一频道表，留空只移除这份订阅。",
+                    extensions = setOf("txt", "m3u", "m3u8", "json"), error = liveFailure,
                     onDraftChange = { liveFailure = null },
                     onConfirm = { liveRequest = it },
                     onDismiss = { if (configureLive) onBack() else activeModal = SettingModal.NONE }

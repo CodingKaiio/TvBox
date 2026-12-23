@@ -63,6 +63,7 @@ data class PlayerUiState(
     val errorMsg: String? = null,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    val liveQuality: LiveQuality? = null,
     val speed: Float = 1.0f,
     val isTempBoostSpeed: Boolean = false,
     val scaleMode: Int = 0,
@@ -310,7 +311,7 @@ class ExoPlayerEngine(context: Context) {
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
-            if (videoSize.width > 0 && videoSize.height > 0) {
+            if (exoPlayer?.videoSize == videoSize && videoSize.width > 0 && videoSize.height > 0) {
                 _uiState.update {
                     it.copy(videoWidth = videoSize.width, videoHeight = videoSize.height)
                 }
@@ -318,7 +319,8 @@ class ExoPlayerEngine(context: Context) {
         }
 
         override fun onTracksChanged(tracks: Tracks) {
-            refreshTracks(tracks)
+            val player = exoPlayer ?: return
+            if (player.currentTracks == tracks) refreshTracks(player, tracks)
         }
 
         override fun onCues(cueGroup: CueGroup) {
@@ -419,7 +421,8 @@ class ExoPlayerEngine(context: Context) {
         speed: Float = savedNormalSpeed,
         useCache: Boolean = HawkUtils.getIJKCache(),
         progressKey: String? = null,
-        autoPlay: Boolean = true
+        autoPlay: Boolean = true,
+        live: Boolean = false
     ) {
         saveProgress()
         progressTicker?.cancel()
@@ -432,10 +435,15 @@ class ExoPlayerEngine(context: Context) {
         appliedInitialSeek = initialSeekPositionMs == 0L
         savedNormalSpeed = speed
 
+        val previousLive = uiState.value.liveQuality != null
+        val quality = if (live) LiveQuality(Hawk.get(HawkConfig.LIVE_PREFER_HIGHEST, true)) else null
         _uiState.update {
             it.copy(
                 mediaGeneration = it.mediaGeneration + 1,
                 currentUrl = url,
+                videoWidth = 0,
+                videoHeight = 0,
+                liveQuality = quality,
                 isPlaying = false,
                 isBuffering = true,
                 isPrepared = false,
@@ -451,6 +459,7 @@ class ExoPlayerEngine(context: Context) {
 
         player.stop()
         player.clearMediaItems()
+        if (previousLive) applyVideoOverride(player, null)
         try {
             val source = MediaCacheManager.createMediaSource(
                 context = appContext,
@@ -486,7 +495,14 @@ class ExoPlayerEngine(context: Context) {
         }
         appliedInitialSeek = initialSeekPositionMs == 0L
         setTempSpeedBoost(false)
-        _uiState.update { it.copy(mediaGeneration = it.mediaGeneration + 1, isPrepared = false, isPlaying = false, isBuffering = true) }
+        // 最高档或手选档可能临时不可用。仅本次重试退回自适应，不改下一台的偏好。
+        val quality = uiState.value.liveQuality
+        val retryQuality = if (quality?.overrideTrack != null) LiveQuality(preferHighest = false) else quality
+        _uiState.update {
+            it.copy(mediaGeneration = it.mediaGeneration + 1, isPrepared = false, isPlaying = false,
+                isBuffering = true, liveQuality = retryQuality, videoWidth = 0, videoHeight = 0)
+        }
+        if (quality != null) applyVideoOverride(player, null)
 
         val proxyConfig = Hawk.get(HawkConfig.PROXY_SERVER, "").trim()
         if (proxyConfig.isEmpty()) {
@@ -533,19 +549,24 @@ class ExoPlayerEngine(context: Context) {
         }
     }
 
-    private fun refreshTracks(tracks: Tracks) {
+    private fun refreshTracks(player: ExoPlayer, tracks: Tracks) {
         val provider = trackNameProvider ?: ExoTrackNameProvider(appContext.resources).also {
             trackNameProvider = it
         }
         val audios = mutableListOf<ExoTrackOption>()
         val texts = mutableListOf<ExoTrackOption>()
+        val quality = uiState.value.liveQuality
+        val videos = mutableListOf<LiveVideoTrack>()
 
         tracks.groups.forEachIndexed { groupIdx, group ->
-            val mediaTrackGroup = group.mediaTrackGroup
             for (trackIdx in 0 until group.length) {
                 val format = group.getTrackFormat(trackIdx)
                 val selected = group.isTrackSelected(trackIdx)
                 when (group.type) {
+                    C.TRACK_TYPE_VIDEO -> if (quality != null && group.isTrackSupported(trackIdx) &&
+                        format.roleFlags and C.ROLE_FLAG_TRICK_PLAY == 0) {
+                        videos += LiveVideoTrack(groupIdx, trackIdx, format.width, format.height, format.bitrate)
+                    }
                     C.TRACK_TYPE_AUDIO -> {
                         val codecSuffix = if (!format.codecs.isNullOrEmpty()) " [${format.codecs}]" else ""
                         val name = "${audios.size + 1}: ${provider.getTrackName(format)}$codecSuffix"
@@ -576,7 +597,37 @@ class ExoPlayerEngine(context: Context) {
                 }
             }
         }
-        _uiState.update { it.copy(audioTracks = audios, textTracks = texts) }
+        val updated = quality?.withTracks(videos)
+        _uiState.update { it.copy(audioTracks = audios, textTracks = texts, liveQuality = updated) }
+        if (updated != null) applyVideoOverride(player, updated.overrideTrack)
+    }
+
+    /** 只覆盖视频轨，保留音轨、字幕和播放器的其他设置。自动模式交还 Media3 自适应。 */
+    private fun applyVideoOverride(player: ExoPlayer, track: LiveVideoTrack?) {
+        val params = player.trackSelectionParameters
+        val current = params.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+        val wanted = track?.let {
+            val group = player.currentTracks.groups.getOrNull(it.groupIndex) ?: return
+            if (group.type != C.TRACK_TYPE_VIDEO || it.trackIndex !in 0 until group.length ||
+                !group.isTrackSupported(it.trackIndex)) return
+            TrackSelectionOverride(group.mediaTrackGroup, it.trackIndex)
+        }
+        if (current == wanted) return
+        val builder = params.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        if (wanted != null) builder.setOverrideForType(wanted)
+        player.trackSelectionParameters = builder.build()
+    }
+
+    fun selectLiveQuality(owner: Any, generation: Long, preferHighest: Boolean, fixed: LiveVideoTrack? = null) {
+        val player = exoPlayer ?: return
+        val state = uiState.value
+        val quality = state.liveQuality ?: return
+        if (!ownsPlayback(owner) || generation != state.mediaGeneration ||
+            (fixed != null && fixed !in quality.tracks)) return
+        if (fixed == null) Hawk.put(HawkConfig.LIVE_PREFER_HIGHEST, preferHighest)
+        val updated = quality.copy(preferHighest = preferHighest, fixed = fixed)
+        _uiState.update { it.copy(liveQuality = updated) }
+        applyVideoOverride(player, updated.overrideTrack)
     }
 
     fun selectTrack(option: ExoTrackOption, trackType: Int) {
@@ -650,7 +701,8 @@ class ExoPlayerEngine(context: Context) {
         val url = _uiState.value.currentUrl
         HawkUtils.nextExoRenderer()
         if (url.isNotEmpty()) {
-            playMedia(url, currentHeaders, startPositionMs = pos, speed = savedNormalSpeed, progressKey = installedProgressKey)
+            playMedia(url, currentHeaders, startPositionMs = pos, speed = savedNormalSpeed,
+                progressKey = installedProgressKey, live = uiState.value.liveQuality != null)
         }
     }
 
@@ -690,11 +742,16 @@ class ExoPlayerEngine(context: Context) {
         saveProgress()
         installedProgressKey = null
         currentHeaders = null
+        val wasLive = uiState.value.liveQuality != null
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
+        if (wasLive) exoPlayer?.let { applyVideoOverride(it, null) }
         _uiState.update {
             it.copy(
                 mediaGeneration = it.mediaGeneration + 1,
+                videoWidth = 0,
+                videoHeight = 0,
+                liveQuality = null,
                 speed = savedNormalSpeed,
                 isTempBoostSpeed = false,
                 isPlaying = false,

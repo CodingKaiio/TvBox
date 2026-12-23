@@ -42,7 +42,7 @@ class SubscriptionViewModel : ViewModel() {
         private set
     private val startInLive = Hawk.get(HawkConfig.HOME_DEFAULT_SHOW, false)
     private val hasLiveSubscription = Hawk.get(HawkConfig.LIVE_URL, "").isNotBlank()
-    var autoEnterLive by mutableStateOf(startInLive && (hasLiveSubscription || config.loadedApiUrl.isNotEmpty()))
+    var autoEnterLive by mutableStateOf(startInLive && (hasLiveSubscription || config.loadedApiUrl.isNotEmpty() || address.isBlank()))
     private var loader: SubscriptionLoader? = null
     private var job: Job? = null
 

@@ -74,6 +74,7 @@ import com.quick.tvbox.ui.compose.screens.MobileMineScreen
 import com.quick.tvbox.ui.compose.screens.PushScreen
 import com.quick.tvbox.ui.compose.screens.SearchScreen
 import com.quick.tvbox.ui.compose.screens.SettingScreen
+import com.quick.tvbox.ui.compose.screens.TvHomeScreen
 import com.quick.tvbox.ui.compose.screens.VodPlayScreen
 import com.quick.tvbox.ui.compose.theme.LocalIsMobile
 import com.quick.tvbox.ui.compose.theme.LocalTvBoxPalette
@@ -118,7 +119,7 @@ fun AppNavHost(
     LaunchedEffect(navController) {
         AppEventBus.events.collect { ev ->
             if (ev is AppEvent.Refresh && ev.type == RefreshEvent.TYPE_API_URL_CHANGE &&
-                navController.currentDestination?.route in setOf(AppRoutes.HOME, AppRoutes.SETTINGS, AppRoutes.MOBILE_MINE)) {
+                navController.currentDestination?.route in setOf(AppRoutes.HOME, AppRoutes.TV_VOD, AppRoutes.SETTINGS, AppRoutes.MOBILE_MINE)) {
                 val url = (ev.obj as? String)?.trim().orEmpty()
                 if (url.isNotEmpty()) subscriptions.load(url)
             }
@@ -163,6 +164,21 @@ fun AppNavHost(
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    @Composable
+    fun VodBrowser(back: () -> Unit) {
+        HomeScreen(
+            subscriptions = subscriptions,
+            onNavigateDetail = { sk, id -> navController.navigate(AppRoutes.detail(sk, id)) },
+            onNavigateSearch = { q ->
+                if (isMobile && q.isEmpty()) switchMobileRootTab(MOBILE_BOTTOM_TABS[1])
+                else navController.navigate(AppRoutes.search(q))
+            },
+            onNavigateFastSearch = { navController.navigate(AppRoutes.fastSearch(it)) },
+            onNavigateHistory = { navController.navigate(AppRoutes.HISTORY) { launchSingleTop = true } },
+            onBack = back
+        )
     }
 
     // 各页共用底层壁纸。即使转场为 None，NavHost 的预测返回也会在侧滑时同时绘制两个透明页面。
@@ -215,47 +231,24 @@ fun AppNavHost(
                 popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None }
             ) {
-                composable(route = AppRoutes.HOME) {
-                    HomeScreen(
-                        subscriptions = subscriptions,
-                        onNavigateDetail = { sk, id ->
-                            navController.navigate(AppRoutes.detail(sk, id))
-                        },
-                        onNavigateSearch = { q ->
-                            if (isMobile && q.isEmpty()) {
-                                switchMobileRootTab(MOBILE_BOTTOM_TABS[1])
-                            } else {
-                                navController.navigate(AppRoutes.search(q))
+                composable(route = AppRoutes.HOME) { entry ->
+                    if (isMobile) {
+                        LaunchedEffect(subscriptions.autoEnterLive) {
+                            if (subscriptions.autoEnterLive) {
+                                subscriptions.autoEnterLive = false
+                                navController.navigate(AppRoutes.LIVE) { launchSingleTop = true }
                             }
-                        },
-                        onNavigateFastSearch = { kw ->
-                            navController.navigate(AppRoutes.fastSearch(kw))
-                        },
-                        onNavigateLive = {
-                            navController.navigate(AppRoutes.LIVE) { launchSingleTop = true }
-                        },
-                        onNavigateDrive = {
-                            navController.navigate(AppRoutes.DRIVE) { launchSingleTop = true }
-                        },
-                        onNavigateHistory = {
-                            navController.navigate(AppRoutes.HISTORY) { launchSingleTop = true }
-                        },
-                        onNavigateCollect = {
-                            navController.navigate(AppRoutes.COLLECT) { launchSingleTop = true }
-                        },
-                        onNavigateDownloads = {
-                            navController.navigate(AppRoutes.DOWNLOADS) { launchSingleTop = true }
-                        },
-                        onNavigatePush = {
-                            navController.navigate(AppRoutes.PUSH) { launchSingleTop = true }
-                        },
-                        onNavigateApps = {
-                            navController.navigate(AppRoutes.APPS) { launchSingleTop = true }
-                        },
-                        onNavigateSettings = {
-                            navController.navigate(AppRoutes.SETTINGS) { launchSingleTop = true }
                         }
-                    )
+                        VodBrowser {}
+                    } else TvHomeScreen { route ->
+                        if (navController.currentBackStackEntry === entry) {
+                            val target = if (route == AppRoutes.SEARCH) AppRoutes.search("") else route
+                            navController.navigate(target) { launchSingleTop = true }
+                        }
+                    }
+                }
+                if (!isMobile) page(route = AppRoutes.TV_VOD) { _, back ->
+                    VodBrowser(back)
                 }
 
                 page(

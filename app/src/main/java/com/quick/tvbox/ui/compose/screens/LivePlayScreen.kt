@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -38,7 +39,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,6 +51,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,6 +70,9 @@ import com.quick.tvbox.player.compose.ComposeVideoPlayer
 import com.quick.tvbox.player.compose.OsdAction
 import com.quick.tvbox.player.compose.PlayerUnlockOverlay
 import com.quick.tvbox.player.engine.ExoPlayerEngine
+import com.quick.tvbox.player.engine.LiveQuality
+import com.quick.tvbox.player.engine.LiveVideoTrack
+import com.quick.tvbox.player.engine.PlayUrlResolver
 import com.quick.tvbox.ui.compose.components.TvActionButton
 import com.quick.tvbox.ui.compose.components.TvAdaptiveDialog
 import com.quick.tvbox.ui.compose.components.TvFocusableSurface
@@ -77,7 +81,18 @@ import com.quick.tvbox.util.DefaultConfig
 import com.quick.tvbox.util.EpgUtil
 import com.quick.tvbox.util.HawkConfig
 import com.quick.tvbox.util.HawkUtils
+import com.quick.tvbox.util.live.CctvProgramme
+import com.quick.tvbox.util.live.CctvSchedule
+import com.quick.tvbox.util.live.LiveChannelGuide
+import com.quick.tvbox.util.live.LiveInfoAction
+import com.quick.tvbox.util.live.LiveNumberEntry
+import com.quick.tvbox.util.live.LiveStation
+import com.quick.tvbox.util.live.TxtSubscribe
+import com.quick.tvbox.util.live.liveChannelStep
+import com.quick.tvbox.util.live.liveInfoAction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -96,9 +111,9 @@ private val TIMEOUT_SEC_OPTIONS = listOf(5, 8, 10, 15, 20, 30)
 
 /**
  * 电视直播全屏页（全量替代原 LivePlayActivity）：
- * - 左侧三栏抽屉：频道分组（支持加密分组密码解锁）+ 频道列表 + 实时 EPG 电子节目单；
- * - 右侧直播设置抽屉：当前频道多源线路切换、画面比例、Exo 渲染器、上下键换台反转、跨分组换台、超时自动切源时间、网速/时间浮层开关；
- * - 遥控器按键：确定键呼出/收起频道表、上下键秒换台、左右键切换同台备用直播源、菜单键打开右侧直播设置、数字键 0-9 直接输入台号换台！
+ * - 内置、点播和独立订阅共用一张频道表；分组仅用于核验密码。
+ * - 右侧直播设置抽屉：清晰度、备用线路、画面比例、换台方向等。
+ * - 电视确定先看频道信息、再按打开台表，INFO 刷新信息；上下换台、左右切源、菜单设置、数字直达。
  */
 @Composable
 fun LivePlayScreen(
@@ -121,61 +136,105 @@ fun LivePlayScreen(
     val rootFocusRequester = remember { FocusRequester() }
 
     val standalone = remember { Hawk.get(HawkConfig.LIVE_URL, "") }
-    val liveUrl = standalone.ifBlank { config.liveUrl }
-    val embedded = config.takeIf { standalone.isBlank() }
-    var allGroups by remember(embedded) { mutableStateOf<List<LiveChannelGroup>>(emptyList()) }
-    var listError by remember(embedded) { mutableStateOf<String?>(null) }
+    var guide by remember { mutableStateOf(LiveChannelGuide(emptyList())) }
+    var listError by remember { mutableStateOf<String?>(null) }
+    var loadingLists by remember { mutableStateOf(true) }
     var retry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(embedded, retry) {
+    LaunchedEffect(config, retry) {
         listError = null
-        try {
-            allGroups = if (liveUrl.isNotBlank()) SubscriptionLoader().loadLive(liveUrl)
-                else config.channelGroupList.filter { !it.liveChannels.isNullOrEmpty() }
-            if (allGroups.isEmpty()) listError = "暂无直播频道，请在设置中添加直播订阅"
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            listError = (e as? SubscriptionLoader.Failure)?.message ?: "直播列表加载失败，请检查地址或文件授权"
+        loadingLists = true
+        val groups = mutableListOf<LiveChannelGroup>()
+        val urls = (listOf(standalone) + config.liveUrls).filter { it.isNotBlank() }.distinct()
+        suspend fun load(address: String?): List<LiveChannelGroup>? = try {
+            val loader = SubscriptionLoader()
+            if (address == null) loader.loadBuiltInLive() else loader.loadLive(address)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+
+        val base = load(null)
+        groups.addAll(base.orEmpty())
+        groups.addAll(config.channelGroupList)
+        // 内置台先可选。外部请求按配置顺序合并，不按网络返回顺序编号，也不读取历史订阅。
+        if (guide.all.isEmpty() && groups.isNotEmpty() && urls.isNotEmpty()) {
+            guide = withContext(Dispatchers.Default) { LiveChannelGuide(groups) }
+        }
+        var failed = if (base == null) 1 else 0
+        for (batch in urls.chunked(3)) {
+            val results = batch.map { async { load(it) } }.awaitAll()
+            for (result in results) if (result == null) failed++ else groups.addAll(result)
+        }
+        guide = withContext(Dispatchers.Default) { LiveChannelGuide(groups) }
+        loadingLists = false
+        listError = when {
+            guide.all.isEmpty() -> "暂无可用频道，请检查直播配置"
+            failed > 0 -> "$failed 份频道数据加载失败，其他频道仍可使用"
+            else -> null
         }
     }
-    if (allGroups.isEmpty()) {
+    if (guide.all.isEmpty()) {
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (listError == null) CircularProgressIndicator()
                 Text(listError ?: "正在加载直播频道", color = Color.White)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (listError != null) TvActionButton("配置直播订阅", selected = true, onClick = onConfigure)
+                    if (listError != null) TvActionButton("配置直播订阅", onClick = onConfigure)
                     TvActionButton("返回", onClick = onBack)
-                    if (listError != null && liveUrl.isNotEmpty()) TvActionButton("重试", onClick = { retry++ })
+                    if (listError != null) TvActionButton("重试", onClick = { retry++ })
                 }
             }
         }
         return
     }
-    val unlockedGroups = remember { mutableStateListOf<String>() }
-    val playbackOwner = remember(allGroups) { Any() }
+    val skipPassword = remember { Hawk.get(HawkConfig.LIVE_SKIP_PASSWORD, false) }
+    var unlockedGroups by remember { mutableStateOf(emptySet<LiveChannelGroup>()) }
+    fun isLocked(group: LiveChannelGroup) = !skipPassword && group !in unlockedGroups && !group.groupPassword.isNullOrEmpty()
+    val available = remember(guide, unlockedGroups) { guide.all.filterNot { isLocked(it.group) } }
+    val playbackOwner = remember { Any() }
     var channelAttempt by remember { mutableIntStateOf(0) }
+    var restricted by remember { mutableStateOf(false) }
+    val resolver = remember(playbackOwner) {
+        PlayUrlResolver(
+            hostActivityProvider = { activity },
+            onStatus = { tip, error ->
+                if (engine.ownsPlayback(playbackOwner)) {
+                    if (error) engine.setErrorStatus(tip) else engine.setResolvingStatus(tip)
+                }
+            },
+            onResolved = { media ->
+                if (engine.ownsPlayback(playbackOwner)) {
+                    engine.playMedia(media.url, headers = media.headers, useCache = false, live = true)
+                }
+            }
+        )
+    }
 
-    var playingGroupIdx by remember { mutableIntStateOf(0) }
-    var playingChannelIdx by remember { mutableIntStateOf(0) }
-    var browseGroupIdx by remember { mutableIntStateOf(0) }
+    var playing by remember { mutableStateOf<LiveStation?>(null) }
+    var previousNumber by remember { mutableIntStateOf(0) }
 
     var showLeftChannelDrawer by remember { mutableStateOf(false) }
     var showRightSettingsDrawer by remember { mutableStateOf(false) }
+    var showQuality by remember(uiState.mediaGeneration) { mutableStateOf(false) }
+    var showSchedule by remember { mutableStateOf(false) }
+    val resolution = if (uiState.videoWidth > 0 && uiState.videoHeight > 0 && uiState.liveQuality != null) {
+        "${uiState.videoWidth} × ${uiState.videoHeight}"
+    } else null
+    // 手机沿用播放时触发的横幅；电视的 INFO / 确定单独计时，不改变播放代次。
     var showInfoBanner by remember { mutableStateOf(true) }
     var bannerTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var tvInfoRequest by remember { mutableStateOf<Any?>(null) }
+    fun showTvInfo() { if (playing != null) tvInfoRequest = Any() }
     var touchLocked by remember(uiState.mediaGeneration) { mutableStateOf(false) }
 
-    var pendingPasswordGroup by remember { mutableStateOf<LiveChannelGroup?>(null) }
+    var pendingUnlock by remember { mutableStateOf<LiveStation?>(null) }
     var passwordInput by remember { mutableStateOf("") }
 
-    var digitBuffer by remember { mutableStateOf("") }
-    var digitTick by remember { mutableLongStateOf(0L) }
+    var numberEntry by remember { mutableStateOf<LiveNumberEntry?>(null) }
+    var showTouchPad by remember { mutableStateOf(false) }
 
     fun lockTouch() {
         showRightSettingsDrawer = false
         showInfoBanner = false
-        digitBuffer = ""
+        numberEntry = null
         touchLocked = true
     }
 
@@ -183,23 +242,22 @@ fun LivePlayScreen(
         onStopOrDispose { touchLocked = false }
     }
     LaunchedEffect(uiState.errorMsg) {
-        if (!uiState.errorMsg.isNullOrEmpty()) touchLocked = false
+        if (!uiState.errorMsg.isNullOrEmpty()) {
+            touchLocked = false
+            if (!isMobile) showTvInfo()
+        }
     }
 
     var channelReverse by remember { mutableStateOf(Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false)) }
-    var crossGroup by remember { mutableStateOf(Hawk.get(HawkConfig.LIVE_CROSS_GROUP, true)) }
     var showNetSpeed by remember { mutableStateOf(Hawk.get(HawkConfig.LIVE_SHOW_NET_SPEED, true)) }
     var showClock by remember { mutableStateOf(Hawk.get(HawkConfig.LIVE_SHOW_TIME, true)) }
-    var skipPassword by remember { mutableStateOf(Hawk.get(HawkConfig.LIVE_SKIP_PASSWORD, false)) }
     var timeoutIdx by remember { mutableIntStateOf(Hawk.get(HawkConfig.LIVE_CONNECT_TIMEOUT, 2).coerceIn(0, TIMEOUT_SEC_OPTIONS.lastIndex)) }
 
     var clockText by remember { mutableStateOf("") }
     var netSpeedText by remember { mutableStateOf("0 KB/s") }
-    val epgItems = remember { mutableStateListOf<LiveEpgEntry>() }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    fun currentChannel(): LiveChannelItem? {
-        return allGroups.getOrNull(playingGroupIdx)?.liveChannels?.getOrNull(playingChannelIdx)
-    }
+    fun currentChannel(): LiveChannelItem? = playing?.channel
 
     fun buildLiveHeaders(): Map<String, String> {
         val map = LinkedHashMap<String, String>()
@@ -218,107 +276,130 @@ fun LivePlayScreen(
         return map
     }
 
-    fun playChannel(groupIndex: Int, channelIndex: Int) {
+    fun playChannel(station: LiveStation) {
         if (!engine.ownsPlayback(playbackOwner)) return
-        val grp = allGroups.getOrNull(groupIndex) ?: return
-        val pwd = grp.groupPassword.orEmpty()
-        if (pwd.isNotEmpty() && !skipPassword && !unlockedGroups.contains(grp.groupName)) {
-            pendingPasswordGroup = grp
+        val grp = station.group
+        if (isLocked(station.group)) {
+            pendingUnlock = station
             passwordInput = ""
             return
         }
-        val ch = grp.liveChannels?.getOrNull(channelIndex) ?: return
+        val ch = station.channel
         channelAttempt++
-        playingGroupIdx = groupIndex
-        playingChannelIdx = channelIndex
-        browseGroupIdx = groupIndex
+        restricted = false
+        playing?.let { if (it.number != station.number) previousNumber = it.number }
+        playing = station
 
-        HawkUtils.setLastLiveChannelGroup(grp.groupName ?: "")
-        HawkUtils.setLastLiveChannel(ch.channelName ?: "")
+        HawkUtils.setLastLiveChannelGroup(grp.groupName.orEmpty())
+        HawkUtils.setLastLiveChannel(ch.channelName.orEmpty())
 
         val rawUrl = DefaultConfig.checkReplaceProxy(ch.url.orEmpty())
         val title = "${ch.channelNum}. ${ch.channelName}  [${ch.sourceIndex + 1}/${ch.sourceNum.coerceAtLeast(1)}]"
         engine.setTitle(title)
-        showInfoBanner = true
-        bannerTick = System.currentTimeMillis()
-        if (rawUrl.isNotEmpty()) {
-            engine.playMedia(url = rawUrl, headers = buildLiveHeaders())
+        if (isMobile) {
+            showInfoBanner = true
+            bannerTick = System.currentTimeMillis()
+        } else {
+            showTvInfo()
+        }
+        val page = TxtSubscribe.livePage(rawUrl)
+        if (page != null) {
+            engine.stop()
+            val attempt = channelAttempt
+            resolver.resolveLivePage(page) {
+                if (engine.ownsPlayback(playbackOwner) && attempt == channelAttempt) {
+                    engine.stop()
+                    restricted = true
+                    tvInfoRequest = null // 电视常驻限播卡已展示时段，不重复叠加自动横幅。
+                }
+            }
+            return
+        }
+        resolver.cancelPending()
+        if (rawUrl.isNotEmpty() && !rawUrl.startsWith("web+", ignoreCase = true)) {
+            engine.playMedia(url = rawUrl, headers = buildLiveHeaders(), live = true)
         } else {
             engine.stop()
             engine.setErrorStatus("该频道暂无可用播放源")
         }
     }
 
-    fun stepChannel(delta: Int) {
-        if (allGroups.isEmpty()) return
-        var gIdx = playingGroupIdx
-        val curChannels = allGroups.getOrNull(gIdx)?.liveChannels.orEmpty()
-        if (curChannels.isEmpty()) return
-        var cIdx = playingChannelIdx + delta
-        if (cIdx in curChannels.indices) {
-            playChannel(gIdx, cIdx)
-        } else if (crossGroup) {
-            gIdx = (gIdx + if (delta > 0) 1 else -1 + allGroups.size) % allGroups.size
-            val nextList = allGroups[gIdx].liveChannels.orEmpty()
-            if (nextList.isNotEmpty()) {
-                cIdx = if (delta > 0) 0 else nextList.lastIndex
-                playChannel(gIdx, cIdx)
-            }
+    // 仅电视重复选到本台时只显示信息。手机重选、手动重试、切源及节目交接仍走 playChannel。
+    fun selectChannel(station: LiveStation) {
+        if (!isMobile && station == playing && !isLocked(station.group)) showTvInfo() else playChannel(station)
+    }
+
+    fun confirmNumber() {
+        val digits = numberEntry?.digits.orEmpty()
+        numberEntry = null
+        if (digits.isEmpty()) return
+        val station = guide.byNumber(digits)
+        if (station == null) {
+            Toast.makeText(context, "没有该台号，请输入 1–${guide.all.size}", Toast.LENGTH_SHORT).show()
         } else {
-            cIdx = (cIdx + curChannels.size) % curChannels.size
-            playChannel(gIdx, cIdx)
+            showTouchPad = false
+            selectChannel(station)
         }
     }
 
     fun stepSource(next: Boolean) {
-        val ch = currentChannel() ?: return
+        val station = playing ?: return
+        val ch = station.channel
         if (ch.sourceNum <= 1) {
             Toast.makeText(context, "当前频道仅有 1 条线路", Toast.LENGTH_SHORT).show()
             return
         }
         if (next) ch.nextSource() else ch.preSource()
-        playChannel(playingGroupIdx, playingChannelIdx)
+        playChannel(station)
     }
 
     // 先绑定再起播，旧页面退出时不得清掉新页面的回调或媒体。
     DisposableEffect(playbackOwner) {
-        engine.bindPlayback(playbackOwner, onErrorRetry = {
+        engine.bindPlayback(playbackOwner, onReplaced = { resolver.cancelPending() }, onErrorRetry = {
             val ch = currentChannel()
             if (ch != null && ch.sourceNum > 1 && ch.sourceIndex < ch.sourceNum - 1) {
-                ch.nextSource()
-                playChannel(playingGroupIdx, playingChannelIdx)
+                stepSource(next = true)
                 true
             } else {
                 false
             }
         })
-        onDispose { engine.unbindPlayback(playbackOwner) }
+        onDispose {
+            resolver.release(stopP2P = false)
+            engine.unbindPlayback(playbackOwner)
+        }
     }
 
-    // 初始化定位上次观看的直播频道并起播
-    LaunchedEffect(allGroups) {
-        val lastGroup = HawkUtils.getLastLiveChannelGroup()
-        val lastCh = HawkUtils.getLastLiveChannel()
-        var initG = 0
-        var initC = 0
-        allGroups.forEachIndexed { gi, g ->
-            if (g.groupName == lastGroup) {
-                initG = gi
-                g.liveChannels?.forEachIndexed { ci, c ->
-                    if (c.channelName == lastCh) initC = ci
-                }
-            }
+    // 后到的订阅只补充线路和台号，不抢走已经在播的台。
+    LaunchedEffect(guide, loadingLists) {
+        val active = playing
+        if (active != null) {
+            val replacement = available.firstOrNull { it.channel.channelName == active.channel.channelName &&
+                active.channel.url in it.channel.channelUrls }
+            if (replacement != null) {
+                replacement.channel.sourceIndex = replacement.channel.channelUrls.indexOf(active.channel.url)
+                playing = replacement
+            } else if (!loadingLists) available.firstOrNull()?.let(::playChannel)
+            return@LaunchedEffect
         }
-        playChannel(initG, initC)
+        val lastGroup = HawkUtils.getLastLiveChannelGroup()
+        val lastCh = HawkUtils.getLastLiveChannel().ifEmpty { Hawk.get(HawkConfig.BUILTIN_LIVE_CHANNEL, "") }
+        val previous = available.firstOrNull { it.channel.channelName == lastCh && it.group.groupName == lastGroup }
+            ?: available.firstOrNull { it.channel.channelName == lastCh }
+        if (previous == null && lastCh.isNotBlank() && loadingLists) {
+            delay(1800L)
+            if (playing != null) return@LaunchedEffect
+        }
+        if (pendingUnlock == null) playChannel(previous ?: available.firstOrNull() ?: guide.all.first())
     }
 
     // 同一频道切换备用线路也要重新计时。
     LaunchedEffect(uiState.isBuffering, channelAttempt, timeoutIdx) {
-        if (uiState.isBuffering) {
+        if (uiState.isBuffering && !restricted) {
             val attempt = channelAttempt
             val sec = TIMEOUT_SEC_OPTIONS.getOrElse(timeoutIdx) { 10 }
             delay(sec * 1000L)
-            if (engine.ownsPlayback(playbackOwner) && attempt == channelAttempt &&
+            if (!restricted && engine.ownsPlayback(playbackOwner) && attempt == channelAttempt &&
                 engine.uiState.value.isBuffering && !engine.uiState.value.isPlaying
             ) {
                 val ch = currentChannel()
@@ -330,63 +411,131 @@ fun LivePlayScreen(
         }
     }
 
-    // 频道台标横幅 4 秒自动淡出
-    LaunchedEffect(showInfoBanner, bannerTick) {
-        if (showInfoBanner) {
+    if (isMobile) {
+        LaunchedEffect(showInfoBanner, bannerTick) {
+            if (showInfoBanner) {
+                delay(4000L)
+                showInfoBanner = false
+            }
+        }
+    } else {
+        LaunchedEffect(tvInfoRequest) {
+            val request = tvInfoRequest ?: return@LaunchedEffect
             delay(4000L)
-            showInfoBanner = false
+            if (request === tvInfoRequest) tvInfoRequest = null
         }
     }
 
-    // 数字键换台 1.8 秒确认跳转
-    LaunchedEffect(digitBuffer, digitTick) {
-        if (digitBuffer.isNotEmpty()) {
-            delay(1800L)
-            val targetNum = digitBuffer.toIntOrNull()
-            digitBuffer = ""
-            if (targetNum != null) {
-                outer@ for (gi in allGroups.indices) {
-                    val chs = allGroups[gi].liveChannels.orEmpty()
-                    for (ci in chs.indices) {
-                        if (chs[ci].channelNum == targetNum) {
-                            playChannel(gi, ci)
-                            break@outer
-                        }
-                    }
-                }
-            }
-        }
+    // 遥控输入不切换焦点。新数字、退格、取消或手动换台都会撤销旧计时。
+    LaunchedEffect(numberEntry, showTouchPad) {
+        val entered = numberEntry ?: return@LaunchedEffect
+        if (showTouchPad) return@LaunchedEffect
+        delay(entered.timeoutMs)
+        if (numberEntry === entered && !showTouchPad) confirmNumber()
     }
 
     // 实时时钟与网速浮层
     LaunchedEffect(Unit) {
         val sdf = SimpleDateFormat("HH:mm:ss", Locale.US)
         while (isActive) {
-            clockText = sdf.format(Date())
+            now = System.currentTimeMillis()
+            clockText = sdf.format(Date(now))
             if (showNetSpeed) netSpeedText = engine.sampleNetSpeedText()
             delay(1000L)
         }
     }
 
-    // 拉取当前浏览频道的今日 EPG 节目单
+    // 节目时段跟随实际频道，而不是台表焦点。央视节目表以北京时间为准。
     val activeChName = currentChannel()?.channelName.orEmpty()
-    LaunchedEffect(activeChName) {
-        epgItems.clear()
+    val cctvId = remember(playing) {
+        currentChannel()?.channelUrls?.firstNotNullOfOrNull { CctvSchedule.channel(TxtSubscribe.livePage(it)) }
+    }
+    val day = remember(now / 60_000) { CctvSchedule.date(now) }
+    var programmes by remember(activeChName, cctvId) { mutableStateOf(emptyList<CctvProgramme>()) }
+    var epgItems by remember(activeChName, cctvId) { mutableStateOf(emptyList<LiveEpgEntry>()) }
+    var epgLoading by remember(activeChName, cctvId) { mutableStateOf(true) }
+    LaunchedEffect(activeChName, cctvId, day, channelAttempt) {
         if (activeChName.isBlank()) return@LaunchedEffect
-        val loaded = withContext(Dispatchers.IO) { fetchChannelEpg(activeChName) }
-        epgItems.addAll(loaded)
+        epgLoading = true
+        delay(250) // 连续换台时不为每个过路频道发送请求。
+        val at = System.currentTimeMillis()
+        if (cctvId != null) {
+            val schedule = withContext(Dispatchers.IO) { CctvSchedule.load(cctvId, at) }
+            programmes = schedule
+            epgItems = schedule.map { LiveEpgEntry(CctvSchedule.time(it.start), CctvSchedule.time(it.end), it.title) }
+        } else {
+            epgItems = withContext(Dispatchers.IO) { fetchChannelEpg(activeChName) }
+        }
+        epgLoading = false
+    }
+    val currentProgram = programmes.firstOrNull { it.contains(now) }
+    val nextProgram = programmes.firstOrNull { it.start > now }
+    val time = clockText.take(5)
+    val otherProgram = if (cctvId == null && time.isNotEmpty()) epgItems.firstOrNull {
+        val start = it.start.take(5)
+        val end = it.end.take(5)
+        start.length == 5 && end.length == 5 && (if (end < start) time >= start || time < end else time >= start && time < end)
+    } else null
+    val programmeLabel = remember(currentProgram, otherProgram) {
+        currentProgram?.let { "${it.slot}  ${it.title}" } ?: otherProgram?.let { "${it.start}–${it.end}  ${it.title}" }
+    }
+    val nextLabel = if (isMobile) {
+        // 手机仅限播卡展示央视下一档，原底部横幅只显示当前节目。
+        nextProgram?.takeIf { restricted }?.let { "${it.slot}  ${it.title}" }
+    } else remember(nextProgram, cctvId, epgItems, time) {
+        if (cctvId != null) nextProgram?.let { "${it.slot}  ${it.title}" }
+        else if (time.isBlank()) null
+        else epgItems.firstOrNull { it != otherProgram && it.title.isNotBlank() && it.start.length >= 5 && it.start.take(5) > time }
+            ?.let { "${it.start}  ${it.title}" }
     }
 
-    LaunchedEffect(Unit) {
-        try { rootFocusRequester.requestFocus() } catch (_: Throwable) {}
+    // 节目结束只代表可以再检查一次，不保证下一档可以网络播放。切台即取消。
+    LaunchedEffect(restricted, channelAttempt, programmes) {
+        if (!restricted || cctvId == null) return@LaunchedEffect
+        val boundary = currentProgram?.end ?: nextProgram?.start ?: return@LaunchedEffect
+        val attempt = channelAttempt
+        delay((boundary - System.currentTimeMillis()).coerceAtLeast(0L) + 1500L)
+        if (restricted && channelAttempt == attempt && engine.ownsPlayback(playbackOwner)) playing?.let(::playChannel)
+    }
+
+    fun openChannels() {
+        numberEntry = null
+        tvInfoRequest = null
+        showLeftChannelDrawer = true
+    }
+
+    fun openTouchPad() {
+        showLeftChannelDrawer = false
+        showRightSettingsDrawer = false
+        showTouchPad = true
+    }
+
+    fun handleNumberKey(event: KeyEvent): Boolean {
+        val next = guide.numberKey(event.keyCode, numberEntry) ?: return false
+        if (event.repeatCount == 0) {
+            showLeftChannelDrawer = false
+            showRightSettingsDrawer = false
+            showTouchPad = false
+            tvInfoRequest = null
+            numberEntry = next
+        }
+        return true
+    }
+
+    LaunchedEffect(showLeftChannelDrawer, showRightSettingsDrawer, pendingUnlock, showTouchPad) {
+        if (!showLeftChannelDrawer && !showRightSettingsDrawer && pendingUnlock == null && !showTouchPad) {
+            rootFocusRequester.requestFocus()
+        }
     }
 
     BackHandler {
         when {
-            pendingPasswordGroup != null -> pendingPasswordGroup = null
+            pendingUnlock != null -> pendingUnlock = null
+            numberEntry != null -> numberEntry = null
             showLeftChannelDrawer -> showLeftChannelDrawer = false
             showRightSettingsDrawer -> showRightSettingsDrawer = false
             touchLocked -> touchLocked = false
+            !isMobile && tvInfoRequest != null -> tvInfoRequest = null
             else -> onBack()
         }
     }
@@ -395,57 +544,75 @@ fun LivePlayScreen(
         modifier = Modifier
             .fillMaxSize()
             .focusRequester(rootFocusRequester)
-            .focusable()
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val code = ev.nativeKeyEvent.keyCode
-                if (pendingPasswordGroup != null || touchLocked) return@onPreviewKeyEvent false
-
-                // 数字键 0-9 直接选台
-                if (!showLeftChannelDrawer && !showRightSettingsDrawer &&
-                    code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9
-                ) {
-                    val digit = code - KeyEvent.KEYCODE_0
-                    if (digitBuffer.length < 4) {
-                        digitBuffer += digit.toString()
-                        digitTick = System.currentTimeMillis()
+                if (pendingUnlock != null || touchLocked || showTouchPad || showQuality || showSchedule) {
+                    return@onPreviewKeyEvent false
+                }
+                if (handleNumberKey(ev.nativeKeyEvent)) return@onPreviewKeyEvent true
+                if (code == KeyEvent.KEYCODE_LAST_CHANNEL) {
+                    if (ev.nativeKeyEvent.repeatCount == 0) {
+                        numberEntry = null
+                        showLeftChannelDrawer = false
+                        showRightSettingsDrawer = false
+                        guide.byNumber(previousNumber.toString())?.let(::selectChannel)
                     }
                     return@onPreviewKeyEvent true
                 }
-
-                if (!showLeftChannelDrawer && !showRightSettingsDrawer) {
-                    when (code) {
-                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                            browseGroupIdx = playingGroupIdx
-                            showLeftChannelDrawer = true
-                            true
+                // 频道键始终按台号增减，方向键在抽屉内仅移动焦点。
+                val channelKey = code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_CHANNEL_DOWN ||
+                    code == KeyEvent.KEYCODE_PAGE_UP || code == KeyEvent.KEYCODE_PAGE_DOWN
+                if ((showLeftChannelDrawer || showRightSettingsDrawer) && !channelKey) return@onPreviewKeyEvent false
+                val delta = liveChannelStep(code, channelReverse)
+                if (delta != null) {
+                    numberEntry = null
+                    showLeftChannelDrawer = false
+                    showRightSettingsDrawer = false
+                    guide.step(playing, delta, available)?.let(::selectChannel)
+                    return@onPreviewKeyEvent true
+                }
+                if (isMobile) {
+                    // 手机外接按键仍直接选台，不接管 INFO。
+                    if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                        if (ev.nativeKeyEvent.repeatCount == 0) {
+                            if (numberEntry != null) confirmNumber() else openChannels()
                         }
-                        KeyEvent.KEYCODE_MENU -> {
-                            showRightSettingsDrawer = true
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
-                            stepChannel(if (channelReverse) 1 else -1)
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
-                            stepChannel(if (channelReverse) -1 else 1)
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            stepSource(next = false)
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            stepSource(next = true)
-                            true
-                        }
-                        else -> false
+                        return@onPreviewKeyEvent true
                     }
                 } else {
-                    false
+                    // 错误和限播提示已在屏幕上，确定可直接换台；INFO 仍能查看节目时段。
+                    val action = liveInfoAction(
+                        code, enteringNumber = numberEntry != null,
+                        detailsVisible = playing == null || tvInfoRequest != null || restricted || !uiState.errorMsg.isNullOrEmpty()
+                    )
+                    if (action != null) {
+                        if (ev.nativeKeyEvent.repeatCount == 0) {
+                            when (action) {
+                                LiveInfoAction.CONFIRM_NUMBER -> confirmNumber()
+                                LiveInfoAction.SHOW_INFO -> showTvInfo()
+                                LiveInfoAction.OPEN_CHANNELS -> openChannels()
+                            }
+                        }
+                        return@onPreviewKeyEvent true
+                    }
                 }
+                when (code) {
+                    KeyEvent.KEYCODE_DEL -> numberEntry = numberEntry?.backspace()
+                    KeyEvent.KEYCODE_MENU -> {
+                        numberEntry = null
+                        tvInfoRequest = null
+                        showRightSettingsDrawer = true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        numberEntry = null
+                        stepSource(next = code == KeyEvent.KEYCODE_DPAD_RIGHT)
+                    }
+                    else -> return@onPreviewKeyEvent false
+                }
+                true
             }
+            .focusable()
     ) {
         ComposeVideoPlayer(
             engine = engine,
@@ -455,34 +622,55 @@ fun LivePlayScreen(
                     showLeftChannelDrawer = false
                     showRightSettingsDrawer = false
                 } else {
-                    browseGroupIdx = playingGroupIdx
-                    showLeftChannelDrawer = true
+                    openChannels()
                 }
             },
-            onDoubleTap = { showRightSettingsDrawer = !showRightSettingsDrawer },
+            onDoubleTap = { numberEntry = null; showRightSettingsDrawer = !showRightSettingsDrawer },
             modifier = Modifier.fillMaxSize()
         )
 
-        // 右上角常驻时间、网速与数字选台浮层
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(20.dp)
-        ) {
-            if (digitBuffer.isNotEmpty()) {
+        val infoVisible = if (isMobile) {
+            !restricted && (showInfoBanner || uiState.errorMsg != null) && !touchLocked && !showLeftChannelDrawer && !showRightSettingsDrawer
+        } else {
+            tvInfoRequest != null && !touchLocked && !showLeftChannelDrawer && !showRightSettingsDrawer &&
+                !showTouchPad && pendingUnlock == null && numberEntry == null
+        }
+        if (restricted) {
+            Column(Modifier.align(Alignment.Center).width(560.dp).padding(bottom = if (infoVisible) 140.dp else 0.dp).padding(20.dp)
+                .background(Color(0xF2151925), RoundedCornerShape(16.dp)).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("${playing?.number}   $activeChName", color = Color(0xFFFFCA28), fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("当前时段暂不支持网络播放", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                val zone = if (cctvId != null) "（北京时间）" else ""
+                Text(programmeLabel?.let { "本档$zone  $it" } ?: if (epgLoading) "正在查询节目时段…" else "暂未获取到本档节目时段",
+                    color = Color.White, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                nextLabel?.let {
+                    Text("下档  $it", color = Color(0xFFCED5E3), fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Text(if (currentProgram != null || nextProgram != null) "恢复时间未公布，节目交接时自动重试。" else "恢复时间未公布，可在菜单里重试。",
+                    color = Color(0xFFACB4C4), fontSize = 13.sp)
+                Text(if (isMobile) "单击选台 · 双击设置" else "确定打开频道表 · 上下换台 · 菜单重试", color = Color(0xFFACB4C4), fontSize = 13.sp)
+            }
+        } else if (playing == null && loadingLists) {
+            Text("正在载入上次观看的频道…", Modifier.align(Alignment.Center), color = Color.White)
+        }
+
+        // 右上角只回显正在输入的台号，时钟、网速暂时让位，不遮挡画面中央。
+        Box(Modifier.align(Alignment.TopEnd).padding(20.dp)) {
+            val entry = numberEntry
+            if (entry != null && !showTouchPad) {
                 Text(
-                    text = "台号: $digitBuffer",
+                    text = entry.display,
+                    maxLines = 1,
                     color = Color(0xFFFFD54F),
-                    fontSize = 26.sp,
+                    fontSize = 38.sp,
+                    fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
-                        .background(Color(0xCC000000), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .background(Color(0x99000000), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 3.dp)
                 )
-            }
-            if (showNetSpeed || showClock) {
+            } else if (showNetSpeed || showClock) {
                 Text(
                     text = listOfNotNull(
                         netSpeedText.takeIf { showNetSpeed },
@@ -499,15 +687,18 @@ fun LivePlayScreen(
 
         // 底部频道信息横幅
         AnimatedVisibility(
-            visible = showInfoBanner && !touchLocked && !showLeftChannelDrawer && !showRightSettingsDrawer,
+            visible = infoVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 28.dp)
+                .padding(bottom = if (isMobile) 28.dp else 18.dp)
         ) {
-            val ch = currentChannel()
-            if (ch != null) {
+            val ch = currentChannel() ?: return@AnimatedVisibility
+            val programme = programmeLabel ?: if (epgLoading) "正在查询节目单…" else "暂无当前节目信息"
+            if (!isMobile) {
+                TvLiveInfoBanner(ch, programme, nextLabel, resolution)
+            } else {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -524,16 +715,9 @@ fun LivePlayScreen(
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
-                        val time = clockText.take(5)
-                        val curEpg = epgItems.firstOrNull { entry ->
-                            val start = entry.start.take(5)
-                            val end = entry.end.take(5)
-                            time.isNotEmpty() && start.length == 5 && end.length == 5 && time >= start &&
-                                (time < end || end < start)
-                        }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = curEpg?.let { "正在播出：${it.title}" } ?: "暂无当前节目信息",
+                            text = programme,
                             color = Color(0xBBFFFFFF),
                             fontSize = 13.sp,
                             maxLines = 1,
@@ -542,66 +726,76 @@ fun LivePlayScreen(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "源 ${ch.sourceIndex + 1}/${ch.sourceNum.coerceAtLeast(1)}",
+                            text = listOfNotNull(resolution, "源 ${ch.sourceIndex + 1}/${ch.sourceNum.coerceAtLeast(1)}").joinToString(" · "),
                             color = Color(0xFFFFCA28),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = if (isMobile) "单击选台 · 双击设置" else "左右键切源 · 菜单键设置",
+                            text = "单击选台 · 双击设置",
                             color = Color(0x88FFFFFF),
                             fontSize = 11.sp
                         )
                     }
-                    if (isMobile && uiState.errorMsg.isNullOrEmpty()) {
+                    if (uiState.errorMsg.isNullOrEmpty()) {
                         OsdAction("锁屏", Icons.Default.Lock, onClick = ::lockTouch)
                     }
                 }
             }
         }
 
-        // ====== 左侧三栏抽屉：分组 + 频道列表 + EPG ======
-        if (showLeftChannelDrawer && allGroups.isNotEmpty()) {
-            val browseGroup = allGroups.getOrNull(browseGroupIdx)
-            val browseLocked = !browseGroup?.groupPassword.isNullOrEmpty() &&
-                !skipPassword &&
-                !unlockedGroups.contains(browseGroup?.groupName)
-            val browseChannels = if (browseLocked) emptyList() else browseGroup?.liveChannels.orEmpty()
+        // 单列频道表。节目单是当前台的信息，不再作为另一列参与遥控导航。
+        if (showLeftChannelDrawer) {
+            val startIndex = (playing?.number ?: 1) - 1
+            val channelListState = rememberLazyListState((startIndex - 1).coerceAtLeast(0))
+            var focusOnOpen by remember { mutableStateOf(!isMobile) }
+            val rowFocus = remember { FocusRequester() }
 
-            Row(
+            Column(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
+                    .width(320.dp)
                     .fillMaxHeight()
                     .background(Color(0xE60E1018))
                     .padding(12.dp)
             ) {
-                // 1. 分组栏
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .width(140.dp)
-                        .fillMaxHeight()
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    itemsIndexed(allGroups, key = { idx, g -> "${g.groupName}_$idx" }) { idx, grp ->
+                    Text("频道表 · ${guide.all.size}", Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    if (isMobile) TvActionButton("数字选台", ::openTouchPad, compact = true)
+                    TvActionButton("设置", { showLeftChannelDrawer = false; showRightSettingsDrawer = true }, compact = true)
+                }
+                if (loadingLists || listError != null) {
+                    Text(listError ?: "正在加入订阅频道…", color = Color(0xFFFFCA28), fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(
+                    state = channelListState,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                ) {
+                    itemsIndexed(guide.all, key = { _, station -> station.number }) { index, station ->
+                        val target = index == startIndex
+                        if (focusOnOpen && target) {
+                            LaunchedEffect(Unit) {
+                                rowFocus.requestFocus()
+                                focusOnOpen = false
+                            }
+                        }
                         TvFocusableSurface(
                             onClick = {
-                                val pwd = grp.groupPassword.orEmpty()
-                                if (pwd.isNotEmpty() && !skipPassword && !unlockedGroups.contains(grp.groupName)) {
-                                    pendingPasswordGroup = grp
-                                    passwordInput = ""
-                                } else {
-                                    browseGroupIdx = idx
-                                }
+                                selectChannel(station)
+                                showLeftChannelDrawer = false
                             },
-                            selected = idx == browseGroupIdx,
+                            selected = station == playing,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().then(if (target) Modifier.focusRequester(rowFocus) else Modifier)
                         ) {
-                            val lockTag = if (!grp.groupPassword.isNullOrEmpty() && !unlockedGroups.contains(grp.groupName)) " [锁]" else ""
                             Text(
-                                text = (grp.groupName ?: "分组") + lockTag,
+                                text = "${station.number.toString().padStart(3, '0')}    " + if (isLocked(station.group)) "加密频道" else station.channel.channelName,
                                 color = Color.White,
-                                fontSize = 13.sp,
+                                fontSize = 15.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -609,113 +803,15 @@ fun LivePlayScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // 2. 频道栏
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .width(200.dp)
-                        .fillMaxHeight()
-                ) {
-                    if (browseLocked) {
-                        item {
-                            TvActionButton(
-                                text = "点击输入分组密码",
-                                onClick = {
-                                    pendingPasswordGroup = browseGroup
-                                    passwordInput = ""
-                                }
-                            )
-                        }
-                    } else {
-                        itemsIndexed(browseChannels, key = { idx, c -> "${c.channelNum}_${c.channelName}_$idx" }) { cIdx, ch ->
-                            val isCurrent = browseGroupIdx == playingGroupIdx && cIdx == playingChannelIdx
-                            TvFocusableSurface(
-                                onClick = {
-                                    playChannel(browseGroupIdx, cIdx)
-                                    showLeftChannelDrawer = false
-                                },
-                                selected = isCurrent,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "${ch.channelNum}. ${ch.channelName}",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // 3. EPG 节目单栏
-                Column(
-                    modifier = Modifier
-                        .width(220.dp)
-                        .fillMaxHeight()
-                        .padding(horizontal = 6.dp)
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("节目预告", color = Color(0xCCFFFFFF), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        TvActionButton(
-                            text = "设置",
-                            compact = true,
-                            onClick = {
-                                showLeftChannelDrawer = false
-                                showRightSettingsDrawer = true
-                            }
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        if (epgItems.isEmpty()) {
-                            item {
-                                Text("暂无节目单数据", color = Color(0x77FFFFFF), fontSize = 12.sp)
-                            }
-                        } else {
-                            itemsIndexed(epgItems) { _, item ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(Color(0x22FFFFFF), RoundedCornerShape(6.dp))
-                                        .padding(8.dp)
-                                ) {
-                                    Text(
-                                        text = "${item.start} - ${item.end}",
-                                        color = Color(0xFFFFCA28),
-                                        fontSize = 11.sp
-                                    )
-                                    Text(
-                                        text = item.title,
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
 
         // ====== 右侧直播设置抽屉 ======
         if (showRightSettingsDrawer) {
             val ch = currentChannel()
+            val quality = uiState.liveQuality
+            val qualityFocus = remember { FocusRequester() }
+            LaunchedEffect(showQuality) { if (!isMobile && !showQuality) qualityFocus.requestFocus() }
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
@@ -728,6 +824,30 @@ fun LivePlayScreen(
             ) {
                 Text("直播播放设置", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
 
+                TvActionButton(
+                    text = "清晰度：${quality?.modeName ?: "等待读取"}",
+                    modifier = Modifier.fillMaxWidth().focusRequester(qualityFocus),
+                    onClick = {
+                        if (quality != null) showQuality = true
+                        else Toast.makeText(context, "请等待频道加载后再选择清晰度", Toast.LENGTH_SHORT).show()
+                    }
+                )
+                if (resolution != null) {
+                    val hint = if (quality?.tracks?.size == 1) " · 当前线路仅一档" else ""
+                    Text("正在播放：$resolution$hint", color = Color(0xCCFFFFFF), fontSize = 13.sp)
+                }
+                if (showQuality && quality != null) {
+                    val generation = uiState.mediaGeneration
+                    LiveQualityDialog(quality, resolution, isMobile, onDismiss = { showQuality = false }) { highest, fixed ->
+                        engine.selectLiveQuality(playbackOwner, generation, highest, fixed)
+                        showQuality = false
+                    }
+                }
+                if (isMobile) TvActionButton("按台号选台", ::openTouchPad, Modifier.fillMaxWidth())
+                TvActionButton("当前频道节目单", { showSchedule = true }, Modifier.fillMaxWidth())
+                if (listError != null) TvActionButton("重新加载直播订阅", { retry++ }, Modifier.fillMaxWidth())
+                TvActionButton("重新获取当前频道", { showRightSettingsDrawer = false; playing?.let(::playChannel) }, Modifier.fillMaxWidth())
+                TvActionButton("配置直播订阅", onConfigure, Modifier.fillMaxWidth())
                 if (isMobile && uiState.errorMsg.isNullOrEmpty()) {
                     TvActionButton("锁屏", onClick = ::lockTouch, icon = Icons.Default.Lock, modifier = Modifier.fillMaxWidth())
                 }
@@ -749,19 +869,11 @@ fun LivePlayScreen(
                     onClick = { engine.cycleRendererAndReload() }
                 )
                 TvActionButton(
-                    text = "上下键换台：${if (channelReverse) "已反转" else "标准"}",
+                    text = "上下键换台：${if (channelReverse) "上减下加" else "上加下减"}",
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         channelReverse = !channelReverse
                         Hawk.put(HawkConfig.LIVE_CHANNEL_REVERSE, channelReverse)
-                    }
-                )
-                TvActionButton(
-                    text = "跨分组换台：${if (crossGroup) "开启" else "关闭"}",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        crossGroup = !crossGroup
-                        Hawk.put(HawkConfig.LIVE_CROSS_GROUP, crossGroup)
                     }
                 )
                 TvActionButton(
@@ -798,13 +910,73 @@ fun LivePlayScreen(
         if (touchLocked) PlayerUnlockOverlay { touchLocked = false }
     }
 
-    // 加密分组密码验证弹窗
-    if (pendingPasswordGroup != null) {
-        val targetGrp = pendingPasswordGroup!!
+    if (showSchedule) {
+        TvAdaptiveDialog("$activeChName · 节目单", onDismiss = { showSchedule = false }, width = 390.dp, playerPanel = true) {
+            val selected = if (cctvId != null) programmes.indexOfFirst { it == currentProgram } else epgItems.indexOfFirst { it == otherProgram }
+            val focus = remember { FocusRequester() }
+            val list = rememberLazyListState(selected.coerceAtLeast(0))
+            LaunchedEffect(epgItems) {
+                if (selected >= 0) list.scrollToItem(selected)
+                if (!isMobile) focus.requestFocus()
+            }
+            LazyColumn(Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val delta = when (event.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> -1
+                    KeyEvent.KEYCODE_DPAD_DOWN -> 1
+                    else -> return@onPreviewKeyEvent false
+                }
+                val step = list.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: return@onPreviewKeyEvent false
+                list.dispatchRawDelta(delta * step.toFloat()) != 0f
+            }.focusRequester(focus).focusable(), state = list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (epgItems.isEmpty()) item { Text(if (epgLoading) "正在加载…" else "暂无节目单数据", color = Color.White) }
+                itemsIndexed(epgItems) { index, entry ->
+                    Text("${entry.start}–${entry.end}   ${entry.title}", fontSize = 14.sp,
+                        color = if (index == selected) Color(0xFFFFCA28) else Color.White)
+                }
+            }
+        }
+    }
+    // 仅手机主动点击入口时提供触控输入。遥控按键不会打开此弹窗。
+    if (isMobile && showTouchPad) {
+        TvAdaptiveDialog("按台号选台", onDismiss = { showTouchPad = false; numberEntry = null }, width = 340.dp) {
+            Column(Modifier.onPreviewKeyEvent { event ->
+                event.type == KeyEventType.KeyDown && handleNumberKey(event.nativeKeyEvent)
+            }.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val digits = numberEntry?.digits.orEmpty()
+                val station = guide.byNumber(digits)
+                val preview = when {
+                    digits.isEmpty() -> "请输入台号 1–${guide.all.size}"
+                    station == null -> digits
+                    isLocked(station.group) -> "$digits  加密频道"
+                    else -> "$digits  ${station.channel.channelName}"
+                }
+                Text(preview, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                for (row in listOf("123", "456", "789", "←0✓")) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (key in row) {
+                            val label = when (key) { '←' -> "退格"; '✓' -> "跳转"; else -> key.toString() }
+                            TvActionButton(label, {
+                                when (key) {
+                                    '←' -> numberEntry = numberEntry?.backspace()
+                                    '✓' -> confirmNumber()
+                                    else -> numberEntry = guide.appendDigit(numberEntry, key.digitToInt())
+                                }
+                            }, Modifier.weight(1f), selected = key == '✓', compact = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 从台号跳转时，解锁后仍播放用户指定的频道，而非分组首台。
+    pendingUnlock?.let { request ->
+        val targetGrp = request.group
         TvAdaptiveDialog(
             title = "分组「${targetGrp.groupName}」已加密",
             width = 440.dp,
-            onDismiss = { pendingPasswordGroup = null }
+            onDismiss = { pendingUnlock = null }
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
@@ -820,18 +992,71 @@ fun LivePlayScreen(
                         selected = true,
                         onClick = {
                             if (passwordInput == targetGrp.groupPassword) {
-                                unlockedGroups.add(targetGrp.groupName)
-                                val gIdx = allGroups.indexOf(targetGrp).coerceAtLeast(0)
-                                browseGroupIdx = gIdx
-                                pendingPasswordGroup = null
-                                if (!showLeftChannelDrawer) {
-                                    playChannel(gIdx, 0)
-                                }
+                                unlockedGroups = unlockedGroups + request.group
+                                pendingUnlock = null
+                                playChannel(request)
                             } else {
                                 Toast.makeText(context, "密码错误", Toast.LENGTH_SHORT).show()
                             }
                         }
                     )
+                }
+            }
+        }
+    }
+}
+
+/** 非交互式电视信息栏，焦点一直留在播放器。只展示实际视频尺寸，不拿可选档位充当画质。 */
+@Composable
+private fun TvLiveInfoBanner(ch: LiveChannelItem, programme: String, next: String?, resolution: String?) {
+    Column(
+        Modifier.fillMaxWidth(0.9f).background(Color(0xED0C1421), RoundedCornerShape(14.dp))
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(ch.channelNum.toString().padStart(3, '0'), color = Color(0xFFFFD54F), fontSize = 32.sp,
+                fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Text(ch.channelName.orEmpty(), Modifier.weight(1f), color = Color.White, fontSize = 26.sp,
+                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (resolution != null) Text(resolution, color = Color(0xFFFFD54F), fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            if (ch.sourceNum > 1) Text("线路 ${ch.sourceIndex + 1}/${ch.sourceNum}", color = Color.White, fontSize = 17.sp)
+        }
+        Text("本档   $programme", color = Color.White, fontSize = 21.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (next != null) Text("下档   $next", color = Color(0xFFDFE8F5), fontSize = 19.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("确定打开频道表   ·   返回收起   ·   上下换台   ·   菜单设置", color = Color(0xFFC5D2E6), fontSize = 16.sp)
+    }
+}
+
+@Composable
+private fun LiveQualityDialog(
+    quality: LiveQuality,
+    resolution: String?,
+    isMobile: Boolean,
+    onDismiss: () -> Unit,
+    onSelect: (Boolean, LiveVideoTrack?) -> Unit
+) {
+    TvAdaptiveDialog("直播清晰度", onDismiss = onDismiss, width = 380.dp, playerPanel = true) {
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { if (!isMobile) focus.requestFocus() }
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(resolution?.let { "正在播放：$it" } ?: "尚未获取画面尺寸", color = Color.White, fontSize = 14.sp)
+            val highest = quality.fixed == null && quality.preferHighest
+            val auto = quality.fixed == null && !quality.preferHighest
+            fun option(selected: Boolean) = Modifier.fillMaxWidth().then(if (selected) Modifier.focusRequester(focus) else Modifier)
+            TvActionButton("最高优先", { onSelect(true, null) }, option(highest), selected = highest)
+            TvActionButton("自动 · 根据网速调整", { onSelect(false, null) }, option(auto), selected = auto)
+            val hint = when (quality.tracks.size) {
+                0 -> "当前没有可选的视频档位。"
+                1 -> "当前线路仅一档可用。若有其他线路，可切换后再试。"
+                else -> "手动选择仅对当前线路生效。若播放卡顿，可改用自动。"
+            }
+            Text(hint, color = Color(0xCCFFFFFF), fontSize = 13.sp)
+            if (quality.tracks.size > 1) {
+                quality.tracks.forEach { track ->
+                    TvActionButton(track.label, { onSelect(quality.preferHighest, track) },
+                        option(track == quality.fixed), selected = track == quality.fixed)
                 }
             }
         }

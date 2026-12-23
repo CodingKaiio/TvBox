@@ -2,6 +2,7 @@ package com.quick.tvbox.api
 
 import android.net.Uri
 import android.os.Environment
+import com.google.gson.JsonParseException
 import com.hjq.permissions.XXPermissions
 import com.quick.tvbox.base.App
 import com.quick.tvbox.bean.LiveChannelGroup
@@ -157,16 +158,27 @@ class SubscriptionLoader {
         }
     }
 
+    suspend fun loadBuiltInLive(): List<LiveChannelGroup> = withContext(Dispatchers.IO) {
+        parseLive(app.assets.open("live.json").bufferedReader().use { it.readText() }, null)
+    }
+
     suspend fun loadLive(address: String): List<LiveChannelGroup> = withContext(Dispatchers.IO) {
-        val groups = linkedMapOf<String, LinkedHashMap<String, ArrayList<String>>>()
         val paths = ClanAddress(address, ControlManager.get().getAddress(true))
-        val text = paths.replaceEmbedded(readText(paths))
-        TxtSubscribe.parse(groups, text, paths.url.takeIf { it.startsWith("http") })
-        if (groups.isEmpty() && TxtSubscribe.isMediaPlaylist(text)) {
-            throw Failure("这是单个视频的播放清单，请改选包含频道名称和地址的 TXT 或 M3U 列表")
+        parseLive(paths.replaceEmbedded(readText(paths)), paths.url.takeIf { it.startsWith("http") })
+    }
+
+    private fun parseLive(text: String, baseUrl: String?): List<LiveChannelGroup> {
+        val groups = linkedMapOf<String, LinkedHashMap<String, ArrayList<String>>>()
+        try {
+            TxtSubscribe.parse(groups, text, baseUrl)
+        } catch (_: JsonParseException) {
+            throw Failure("直播 JSON 格式错误，请检查 lives 频道列表")
         }
-        ApiConfig.parseLives(TxtSubscribe.live2JsonArray(groups)).filter { !it.liveChannels.isNullOrEmpty() }
-            .ifEmpty { throw Failure("没有可用频道，请检查 TXT 或 M3U 直播列表") }
+        if (groups.isEmpty() && TxtSubscribe.isMediaPlaylist(text)) {
+            throw Failure("这是单个视频的播放清单，请改选包含频道名称和地址的 TXT、M3U 或 JSON 列表")
+        }
+        return ApiConfig.parseLives(TxtSubscribe.live2JsonArray(groups)).filter { !it.liveChannels.isNullOrEmpty() }
+            .ifEmpty { throw Failure("没有可用频道，请检查 TXT、M3U 或 JSON 直播列表") }
     }
 
     companion object {

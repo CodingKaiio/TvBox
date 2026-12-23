@@ -36,20 +36,13 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Cast
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material3.CircularProgressIndicator
@@ -126,10 +119,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 首页全量 Compose 实现（整合原 HomeActivity + UserFragment + GridFragment）：
- * - 启动自动拉取并解密订阅配置 + Spider JAR、支持默认启动进直播、数据源弹窗切换（带搜索过滤）、实时时钟；
- * - 顶部/底部搜索与设置按钮位置动态跟随 HawkConfig、支持双击返回退出、推荐区支持豆瓣热播/站点推荐/观看历史（含长按删除模式）；
- * - 分类区支持横向无限分类栏、多维筛选折叠抽屉（SortFilter）、网格/行列表样式切换与触底自动加载下一页。
+ * 手机首页与电视点播共用站点、分页和历史数据。电视从独立首页进入，左侧分类常驻。
  */
 @Composable
 fun HomeScreen(
@@ -137,14 +127,8 @@ fun HomeScreen(
     onNavigateDetail: (sourceKey: String, vodId: String) -> Unit,
     onNavigateSearch: (query: String) -> Unit,
     onNavigateFastSearch: (keyword: String) -> Unit,
-    onNavigateLive: () -> Unit,
-    onNavigateDrive: () -> Unit,
     onNavigateHistory: () -> Unit,
-    onNavigateCollect: () -> Unit,
-    onNavigateDownloads: () -> Unit = {},
-    onNavigatePush: () -> Unit,
-    onNavigateApps: () -> Unit,
-    onNavigateSettings: () -> Unit
+    onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -171,8 +155,6 @@ fun HomeScreen(
     var homeRecMode by remember { mutableIntStateOf(Hawk.get(HawkConfig.HOME_REC, 1)) }
     var homeGridStyle by remember { mutableStateOf(Hawk.get(HawkConfig.HOME_REC_STYLE, true)) }
     val showSourceInHeader = remember { Hawk.get(HawkConfig.HOME_SHOW_SOURCE, true) }
-    val menuInTop = remember { Hawk.get(HawkConfig.HOME_MENU_POSITION, true) }
-    val searchInTop = remember { Hawk.get(HawkConfig.HOME_SEARCH_POSITION, false) }
     var deleteHistoryMode by remember(site) { mutableStateOf(false) }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
 
@@ -209,13 +191,6 @@ fun HomeScreen(
             site.sortRequest = sourceVm.getSort(currentSourceKey)
         }
     }
-    LaunchedEffect(subscriptions.autoEnterLive) {
-        if (subscriptions.autoEnterLive) {
-            subscriptions.autoEnterLive = false
-            onNavigateLive()
-        }
-    }
-
     LaunchedEffect(homeRecMode) {
         if (homeRecMode == 0) {
             val today = SimpleDateFormat("yyyyMMdd", Locale.ROOT).format(Date())
@@ -282,6 +257,13 @@ fun HomeScreen(
         site.select(sort)
     }
 
+    fun selectMode(mode: Int) {
+        deleteHistoryMode = false
+        if (!isMobile && site.activeSort != null) site.select(null)
+        homeRecMode = mode
+        Hawk.put(HawkConfig.HOME_REC, mode)
+    }
+
     fun handlePosterClick(vod: Movie.Video) {
         // 续看和推荐可能同时显示同一影片，只有历史列表里的对象允许删除。
         if (deleteHistoryMode && historyVideos.any { it === vod } && !vod.id.isNullOrEmpty()) {
@@ -314,12 +296,13 @@ fun HomeScreen(
         }
     }
 
-    // 返回键：退出历史删除模式 -> 收起筛选 -> 返回上级子目录 -> 分类页回到「首页」Tab -> 双击退出应用
+    // 返回先处理内容层级；点播顶层返回电视首页，只有手机首页在这里处理退出应用。
     BackHandler {
         when {
             deleteHistoryMode -> deleteHistoryMode = false
             site.showFilterPanel -> site.showFilterPanel = false
             site.activeSort != null -> if (!site.up()) site.select(null)
+            !isMobile -> onBack()
             else -> {
                 val now = System.currentTimeMillis()
                 if (now - lastBackPressMs < 2000L) {
@@ -340,7 +323,7 @@ fun HomeScreen(
                 vertical = if (isMobile) 6.dp else 12.dp
             )
     ) {
-        // ====== 1. 顶部状态与站点栏（腾讯视频手机顶栏 vs 云视听极光 TV 顶栏） ======
+        // 顶部状态与站点栏
         val homeSourceName = subscriptions.home.name?.takeIf { it.isNotBlank() } ?: "添加订阅"
         val openSource = { if (currentSourceKey.isEmpty()) subscriptions.edit() else showSourcePicker = true }
         if (isMobile) {
@@ -401,94 +384,34 @@ fun HomeScreen(
                 }
             }
         } else {
-            // TV 端：参考云视听极光顶部工具栏（左侧：站点胶囊 + 极光长条搜索框 + 历史/设置/筛选；右侧：加载状态 + 大字客厅时钟）
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth().height(54.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Text("影视点播", Modifier.width(134.dp), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                TvActionButton(if (showSourceInHeader) "$homeSourceName ▾" else "切换站点 ▾", openSource,
+                    Modifier.widthIn(max = 196.dp), icon = Icons.Default.Storage)
+                Spacer(Modifier.weight(1f))
+                if (!site.activeSort?.filters.isNullOrEmpty()) {
                     TvActionButton(
-                        text = if (showSourceInHeader) "$homeSourceName ▾" else "切换站点 ▾",
-                        modifier = Modifier.widthIn(max = 164.dp),
-                        icon = Icons.Default.Storage,
-                        selected = true,
-                        compact = true,
-                        onClick = openSource
+                        text = if (activeFilterSelections.isEmpty()) "筛选" else "筛选(${activeFilterSelections.size})",
+                        icon = Icons.Default.FilterList,
+                        selected = site.showFilterPanel || activeFilterSelections.isNotEmpty(),
+                        onClick = { site.showFilterPanel = !site.showFilterPanel }
                     )
-
-                    // 分类页没有功能栏，始终保留顶栏搜索。
-                    if (searchInTop || selectedSortId != "my0") TvFocusableSurface(
-                        onClick = { onNavigateSearch("") },
-                        focusScale = 1.04f,
-                        shape = RoundedCornerShape(20.dp),
-                        defaultBg = Color(0x26FFFFFF),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 7.dp),
-                        modifier = Modifier.width(220.dp)
-                    ) { isFocused ->
-                        val fg = if (isFocused) Color.White else Color(0xBBFFFFFF)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "搜索",
-                                tint = fg,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "搜索片名 / 首字母",
-                                color = fg,
-                                fontSize = 13.sp,
-                                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal,
-                                maxLines = 1
-                            )
-                        }
-                    }
-
-                    TvActionButton(
-                        text = "历史",
-                        icon = Icons.Default.History,
-                        compact = true,
-                        onClick = onNavigateHistory
-                    )
-
-                    if (menuInTop) {
-                        TvActionButton(
-                            text = "设置",
-                            icon = Icons.Default.Settings,
-                            compact = true,
-                            onClick = onNavigateSettings
-                        )
-                    }
-
-                    if (selectedSortId != "my0") {
-                        if (!site.activeSort?.filters.isNullOrEmpty()) {
-                            TvActionButton(
-                                text = if (activeFilterSelections.isEmpty()) "筛选条件" else "已筛选(${activeFilterSelections.size})",
-                                icon = Icons.Default.FilterList,
-                                compact = true,
-                                selected = site.showFilterPanel || activeFilterSelections.isNotEmpty(),
-                                onClick = { site.showFilterPanel = !site.showFilterPanel }
-                            )
-                        }
-                    }
                 }
-
+                TvActionButton("搜索", { onNavigateSearch("") }, icon = Icons.Default.Search)
+                TvActionButton("历史", onNavigateHistory, icon = Icons.Default.History)
                 HomeClock()
             }
         }
 
-        // ====== 2. 云视听极光 / 腾讯视频大字横向频道导航栏 ======
-        if (sortList.isNotEmpty()) {
+        if (isMobile && sortList.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
             LazyRow(
                 state = key(site) { rememberLazyListState() },
-                horizontalArrangement = Arrangement.spacedBy(if (isMobile) 4.dp else 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 contentPadding = PaddingValues(vertical = 2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -507,69 +430,62 @@ fun HomeScreen(
 
         Spacer(Modifier.height(4.dp))
 
-        // ====== 3. 精选内容流 / 频道分类海报墙 ======
-        if (selectedSortId == "my0") {
-            HomeDashboardContent(
-                position = site.dashboard,
-                menuInTop = menuInTop,
-                searchInTop = searchInTop,
-                onNavigateSearch = { onNavigateSearch("") },
-                homeRecMode = homeRecMode,
-                homeGridStyle = homeGridStyle,
-                deleteHistoryMode = deleteHistoryMode,
-                loadingText = if (isConfigLoading || sortRequest != null) loadingStatusText else null,
-                configErrorMsg = subscriptions.startupError ?: site.siteError,
-                needsSubscription = currentSourceKey.isEmpty(),
-                onOpenSource = openSource,
-                doubanVideos = browse.hot,
-                siteRecVideos = site.recommendations,
-                historyVideos = historyVideos,
-                onSelectRecMode = { targetMode ->
-                    deleteHistoryMode = false
-                    homeRecMode = targetMode
-                    Hawk.put(HawkConfig.HOME_REC, homeRecMode)
-                },
-                onToggleGridStyle = {
-                    homeGridStyle = !homeGridStyle
-                    Hawk.put(HawkConfig.HOME_REC_STYLE, homeGridStyle)
-                },
-                onRetryConfig = {
-                    if (currentSourceKey.isEmpty()) subscriptions.load(subscriptions.address)
-                    else refreshSite()
-                },
-                onPosterClick = ::handlePosterClick,
-                onPosterLongClick = { vod ->
-                    if (historyVideos.any { it === vod } && !vod.id.isNullOrEmpty()) {
-                        deleteHistoryMode = !deleteHistoryMode
-                    } else if (!vod.name.isNullOrEmpty()) {
-                        onNavigateFastSearch(vod.name)
+        val catalogue: @Composable () -> Unit = {
+            if (selectedSortId == "my0") {
+                HomeDashboardContent(
+                    position = site.dashboard,
+                    homeRecMode = homeRecMode,
+                    homeGridStyle = homeGridStyle,
+                    deleteHistoryMode = deleteHistoryMode,
+                    loadingText = if (isConfigLoading || sortRequest != null) loadingStatusText else null,
+                    configErrorMsg = subscriptions.startupError ?: site.siteError,
+                    needsSubscription = currentSourceKey.isEmpty(),
+                    onOpenSource = openSource,
+                    doubanVideos = browse.hot,
+                    siteRecVideos = site.recommendations,
+                    historyVideos = historyVideos,
+                    onSelectRecMode = ::selectMode,
+                    onToggleGridStyle = {
+                        homeGridStyle = !homeGridStyle
+                        Hawk.put(HawkConfig.HOME_REC_STYLE, homeGridStyle)
+                    },
+                    onRetryConfig = {
+                        if (currentSourceKey.isEmpty()) subscriptions.load(subscriptions.address)
+                        else refreshSite()
+                    },
+                    onPosterClick = ::handlePosterClick,
+                    onPosterLongClick = { vod ->
+                        if (historyVideos.any { it === vod } && !vod.id.isNullOrEmpty()) {
+                            deleteHistoryMode = !deleteHistoryMode
+                        } else if (!vod.name.isNullOrEmpty()) {
+                            onNavigateFastSearch(vod.name)
+                        }
+                    },
+                    onNavigateHistory = onNavigateHistory
+                )
+            } else {
+                CategoryGridContent(
+                    activeSort = site.activeSort,
+                    position = category.position,
+                    showFilterPanel = site.showFilterPanel,
+                    activeFilterSelections = activeFilterSelections,
+                    videos = category.videos,
+                    isLoading = listRequest != null || (category.page == 0 && category.error == null),
+                    error = category.error,
+                    onSelectFilter = site::filter,
+                    onLoadMore = { site.loadNext(category, sourceVm::getList) },
+                    onPosterClick = ::handlePosterClick,
+                    onPosterLongClick = { vod ->
+                        if (!vod.name.isNullOrEmpty()) onNavigateFastSearch(vod.name)
                     }
-                },
-                onNavigateLive = onNavigateLive,
-                onNavigateHistory = onNavigateHistory,
-                onNavigateCollect = onNavigateCollect,
-                onNavigateDownloads = onNavigateDownloads,
-                onNavigatePush = onNavigatePush,
-                onNavigateDrive = onNavigateDrive,
-                onNavigateApps = onNavigateApps,
-                onNavigateSettings = onNavigateSettings
-            )
-        } else {
-            CategoryGridContent(
-                activeSort = site.activeSort,
-                position = category.position,
-                showFilterPanel = site.showFilterPanel,
-                activeFilterSelections = activeFilterSelections,
-                videos = category.videos,
-                isLoading = listRequest != null || (category.page == 0 && category.error == null),
-                error = category.error,
-                onSelectFilter = site::filter,
-                onLoadMore = { site.loadNext(category, sourceVm::getList) },
-                onPosterClick = ::handlePosterClick,
-                onPosterLongClick = { vod ->
-                    if (!vod.name.isNullOrEmpty()) onNavigateFastSearch(vod.name)
-                }
-            )
+                )
+            }
+        }
+        if (isMobile) {
+            catalogue()
+        } else Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            TvVodCategories(site, homeRecMode, ::selectMode, ::selectCategory, onBack)
+            Box(Modifier.weight(1f).fillMaxHeight()) { catalogue() }
         }
     }
 
@@ -587,6 +503,57 @@ fun HomeScreen(
             },
             onDismiss = { showSourcePicker = false }
         )
+    }
+}
+
+private val recModes = listOf(1 to "站点推荐", 0 to "豆瓣热播", 2 to "最近观看")
+
+/** 左侧只在确认时换分类，方向键经过不发请求。返回详情时优先交还原海报焦点。 */
+@Composable
+private fun TvVodCategories(
+    site: HomeSiteState,
+    mode: Int,
+    selectMode: (Int) -> Unit,
+    selectCategory: (MovieSort.SortData) -> Unit,
+    onBack: () -> Unit
+) {
+    val sorts = remember(site.sorts) { site.sorts.filterNot { it.id == "my0" } }
+    val selected = if (site.activeSort == null) recModes.indexOfFirst { it.first == mode }.coerceAtLeast(0)
+        else recModes.size + sorts.indexOfFirst { it.id == site.activeSort?.id }
+    val list = key(site) { rememberLazyListState((selected - 2).coerceAtLeast(0)) }
+    val position = if (site.activeSort == null) site.dashboard else site.category.position
+    var focusSelected by remember(site, selected) { mutableStateOf(position.returnFocus == null) }
+    LaunchedEffect(site, selected) {
+        if (focusSelected && list.layoutInfo.visibleItemsInfo.none { it.index == selected }) {
+            list.scrollToItem((selected - 2).coerceAtLeast(0))
+        }
+    }
+    Column(Modifier.width(134.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            items(recModes.size + sorts.size) { index ->
+                val rec = recModes.getOrNull(index)
+                val sort = sorts.getOrNull(index - recModes.size)
+                val active = selected == index
+                val name = rec?.second ?: sort?.name.orEmpty()
+                val focus = remember { FocusRequester() }
+                if (active && focusSelected) LaunchedEffect(position, selected) {
+                    focus.requestFocus()
+                    focusSelected = false
+                }
+                TvFocusableSurface(
+                    onClick = { if (rec != null) selectMode(rec.first) else if (sort != null) selectCategory(sort) },
+                    modifier = Modifier.fillMaxWidth().height(46.dp).focusRequester(focus),
+                    focusScale = 1f, selected = active, defaultBg = Color(0x1AFFFFFF), focusedBg = Color.White
+                ) { focused ->
+                    Text(name, Modifier.align(Alignment.Center).padding(horizontal = 8.dp),
+                        color = if (focused) Color(0xFF102136) else Color.White, fontSize = 18.sp,
+                        fontWeight = if (active || focused) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        TvActionButton("返回首页", onBack, Modifier.fillMaxWidth())
     }
 }
 
@@ -633,9 +600,6 @@ private fun HomeClock() {
 @Composable
 private fun HomeDashboardContent(
     position: HomeGridPosition,
-    menuInTop: Boolean,
-    searchInTop: Boolean,
-    onNavigateSearch: () -> Unit,
     homeRecMode: Int,
     homeGridStyle: Boolean,
     deleteHistoryMode: Boolean,
@@ -651,14 +615,7 @@ private fun HomeDashboardContent(
     onRetryConfig: () -> Unit,
     onPosterClick: (Movie.Video) -> Unit,
     onPosterLongClick: (Movie.Video) -> Unit,
-    onNavigateLive: () -> Unit,
-    onNavigateHistory: () -> Unit,
-    onNavigateCollect: () -> Unit,
-    onNavigateDownloads: () -> Unit,
-    onNavigatePush: () -> Unit,
-    onNavigateDrive: () -> Unit,
-    onNavigateApps: () -> Unit,
-    onNavigateSettings: () -> Unit
+    onNavigateHistory: () -> Unit
 ) {
     val isMobile = LocalIsMobile.current
     val historyOnly = homeRecMode == 2
@@ -677,7 +634,7 @@ private fun HomeDashboardContent(
     // 跨列内容与海报共用滚动容器，遥控器逐行下移时主视觉自然滚出屏幕。
     LazyVerticalGrid(
         state = rememberHomeGridState(position),
-        columns = GridCells.Fixed(if (isMobile) 3 else 5),
+        columns = GridCells.Fixed(if (isMobile) 3 else 4),
         horizontalArrangement = Arrangement.spacedBy(if (isMobile) 10.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(if (isMobile) 12.dp else 14.dp),
         contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
@@ -692,25 +649,12 @@ private fun HomeDashboardContent(
                 HomeSpotlight(featured, homeRecMode == 0, onPosterClick, onPosterLongClick)
             }
         }
-        if (!isMobile) item(key = "tools", span = { GridItemSpan(maxLineSpan) }) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(2.dp)) {
-                if (!searchInTop) item { TvActionButton("全网搜索", onNavigateSearch, icon = Icons.Default.Search, compact = true) }
-                item { TvActionButton("电视直播", onNavigateLive, icon = Icons.Default.LiveTv, compact = true) }
-                item { TvActionButton("观看历史", onNavigateHistory, icon = Icons.Default.History, compact = true) }
-                item { TvActionButton("我的收藏", onNavigateCollect, icon = Icons.Default.Favorite, compact = true) }
-                item { TvActionButton("离线缓存", onNavigateDownloads, icon = Icons.Default.CloudDownload, compact = true) }
-                item { TvActionButton("网盘媒体", onNavigateDrive, icon = Icons.Default.FolderShared, compact = true) }
-                item { TvActionButton("远程投屏", onNavigatePush, icon = Icons.Default.Cast, compact = true) }
-                item { TvActionButton("应用中心", onNavigateApps, icon = Icons.Default.Apps, compact = true) }
-                if (!menuInTop) item { TvActionButton("系统设置", onNavigateSettings, icon = Icons.Default.Settings, compact = true) }
-            }
-        }
         if (!historyOnly && historyVideos.isNotEmpty()) {
             item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
                 ContinueWatching(historyVideos, deleteHistoryMode, onPosterClick, onPosterLongClick, onNavigateHistory)
             }
         }
-        item(key = "modes", span = { GridItemSpan(maxLineSpan) }) {
+        if (isMobile || !showStatus) item(key = "modes", span = { GridItemSpan(maxLineSpan) }) {
             HomeModes(homeRecMode, homeGridStyle, deleteHistoryMode, onSelectRecMode, onToggleGridStyle)
         }
         if (showStatus) return@LazyVerticalGrid
@@ -955,11 +899,11 @@ private fun HomeModes(
             }
             Spacer(Modifier.weight(1f))
         }
-        listOf(1 to "站点推荐", 0 to "豆瓣热播", 2 to "最近观看").forEach { (mode, label) ->
+        if (isMobile) recModes.forEach { (mode, label) ->
             TvFilterChip(
-                text = if (isMobile && deleteHistoryMode && mode == 2 && homeRecMode == 2) "删除模式" else label,
+                text = if (deleteHistoryMode && mode == 2 && homeRecMode == 2) "删除模式" else label,
                 selected = homeRecMode == mode,
-                modifier = if (isMobile) Modifier.weight(1f).height(38.dp) else Modifier,
+                modifier = Modifier.weight(1f).height(38.dp),
                 onClick = { onSelectRecMode(mode) }
             )
         }
@@ -980,6 +924,26 @@ private fun HomeSubscriptionStatus(
     onRetryConfig: () -> Unit
 ) {
     val failed = configErrorMsg != null && loadingText == null
+    if (!LocalIsMobile.current) {
+        Box(Modifier.fillMaxWidth().height(252.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF182844))) {
+            if (!LocalLowMemoryMode.current) {
+                AsyncImage(TV_VOD_ART, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color(0xFA121A2C), .43f to Color(0xD6121A2C), 1f to Color.Transparent)))
+            }
+            Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(.68f).padding(26.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(loadingText ?: if (failed) "暂时无法加载点播" else "添加点播订阅", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                if (loadingText == null) {
+                    Text(configErrorMsg ?: "输入订阅地址，或选择本地配置文件。", color = Color(0xFFE0E7F3), fontSize = 17.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (failed) TvActionButton("重试", onRetryConfig, icon = Icons.Default.Refresh)
+                        TvActionButton(if (needsSubscription) "配置订阅" else "切换站点", onOpenSource, icon = Icons.Default.Storage)
+                    }
+                }
+            }
+        }
+        return
+    }
     Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxWidth()
@@ -1092,7 +1056,7 @@ private fun CategoryGridContent(
             }
         } else {
             val isMobile = LocalIsMobile.current
-            val gridCols = if (isMobile) 3 else 5
+            val gridCols = if (isMobile) 3 else 4
             val hSpacing = if (isMobile) 10.dp else 16.dp
             val vSpacing = if (isMobile) 12.dp else 18.dp
             LazyVerticalGrid(
@@ -1143,7 +1107,7 @@ internal fun SourcePickerDialog(
     }
 
     TvAdaptiveDialog(
-        title = "首页站点 · ${filtered.size}",
+        title = if (LocalIsMobile.current) "首页站点 · ${filtered.size}" else "点播站点 · ${filtered.size}",
         width = 660.dp,
         onDismiss = onDismiss
     ) {

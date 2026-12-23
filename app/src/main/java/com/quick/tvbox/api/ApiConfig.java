@@ -51,7 +51,7 @@ public class ApiConfig {
     private List<IJKCode> ijkCodes;
     private String spider = null;
     private volatile String loadedApiUrl = "";
-    private String liveUrl = "";
+    private final List<String> liveUrls = new ArrayList<>();
     private String liveEpg = "";
     private int livePlayerType = -1;
     private final List<String> adHosts = new ArrayList<>();
@@ -144,7 +144,7 @@ public class ApiConfig {
         AdBlocker.replaceHosts(adHosts);
         setSourceBean(mHomeSource);
         if (mDefaultParse != null) setDefaultParse(mDefaultParse);
-        if (!liveUrl.isEmpty()) putLiveHistory(liveUrl);
+        if (!liveUrls.isEmpty()) putLiveHistory(getLiveUrl());
         if (!liveEpg.isEmpty()) {
             putEPGHistory(liveEpg);
             if (Hawk.get(HawkConfig.EPG_URL, "").isEmpty()) Hawk.put(HawkConfig.EPG_URL, liveEpg);
@@ -228,30 +228,37 @@ public class ApiConfig {
                 mDefaultParse = parseBeanList.get(0);
         }
 
-        // 内置频道与用户设置的直播地址分开保存；切订阅后不再把旧源当作用户覆盖项。
-        try {
-            JsonArray lives = infoJson.getAsJsonArray("lives");
-            if (lives != null && lives.size() > 0) {
-                JsonObject first = lives.get(0).getAsJsonObject();
-                liveEpg = DefaultConfig.safeJsonString(first, "epg", "");
-                livePlayerType = DefaultConfig.safeJsonInt(first, "playerType", -1);
-                Matcher proxy = Pattern.compile("proxy://[^\"]+").matcher(first.toString());
+        // lives 可混排内联组与多份外部频道表。某项损坏不能吞掉后续频道。
+        JsonArray lives = infoJson.has("lives") && infoJson.get("lives").isJsonArray()
+                ? infoJson.getAsJsonArray("lives") : new JsonArray();
+        Pattern liveProxy = Pattern.compile("proxy://[^\"]+");
+        for (JsonElement entry : lives) {
+            if (!entry.isJsonObject()) continue;
+            try {
+                JsonObject item = entry.getAsJsonObject();
+                if (liveEpg.isEmpty()) liveEpg = DefaultConfig.safeJsonString(item, "epg", "");
+                if (livePlayerType == -1) livePlayerType = DefaultConfig.safeJsonInt(item, "playerType", -1);
+                Matcher proxy = liveProxy.matcher(item.toString());
+                String address = "";
                 if (proxy.find()) {
                     String ext = Uri.parse(DefaultConfig.checkReplaceProxy(proxy.group())).getQueryParameter("ext");
                     if (!TextUtils.isEmpty(ext)) {
                         String decoded = ext.contains("://") || ext.startsWith("./") || ext.startsWith("../")
                                 ? ext : new String(Base64.decode(ext, Base64.URL_SAFE), "UTF-8");
                         // 旧版 proxy:// 的 ext 解码后才出现 clan://目录/文件，必须以点播源所在设备为根。
-                        liveUrl = paths.reference(decoded.trim());
+                        address = paths.reference(decoded.trim());
                     }
-                } else if (first.has("channels")) {
-                    liveChannelGroupList.addAll(parseLives(lives));
-                } else if (DefaultConfig.safeJsonInt(first, "type", 0) == 0) {
-                    liveUrl = DefaultConfig.safeJsonString(first, "url", "");
+                } else if (item.has("channels")) {
+                    JsonArray one = new JsonArray();
+                    one.add(item);
+                    liveChannelGroupList.addAll(parseLives(one));
+                } else if (DefaultConfig.safeJsonInt(item, "type", 0) == 0) {
+                    address = DefaultConfig.safeJsonString(item, "url", "").trim();
                 }
+                if (!address.isEmpty() && !liveUrls.contains(address)) liveUrls.add(address);
+            } catch (Exception ignored) {
+                // 可选直播段损坏不影响点播站点和其他直播段。
             }
-        } catch (Exception ignored) {
-            // 可选直播段损坏不影响点播站点。
         }
 
         // Video parse rule for host
@@ -413,7 +420,11 @@ public class ApiConfig {
     }
 
     public String getLiveUrl() {
-        return liveUrl;
+        return liveUrls.isEmpty() ? "" : liveUrls.get(0);
+    }
+
+    public List<String> getLiveUrls() {
+        return new ArrayList<>(liveUrls);
     }
 
     public String getSpider() {

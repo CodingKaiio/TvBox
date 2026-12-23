@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -19,6 +20,7 @@ import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -45,6 +47,7 @@ import com.quick.tvbox.util.LOG
 import com.quick.tvbox.util.M3U8
 import com.quick.tvbox.util.VideoParseRuler
 import com.quick.tvbox.util.XWalkUtils
+import com.quick.tvbox.util.live.CctvSchedule
 import com.quick.tvbox.util.thunder.Jianpian
 import com.quick.tvbox.util.thunder.Thunder
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +55,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -106,6 +110,8 @@ class PlayUrlResolver(
 
     private var sysWebView: WebView? = null
     private var xwalkWebView: XWalkView? = null
+    private var livePage = false
+    private var onRestricted: (() -> Unit)? = null
 
     private var currentSourceBean: SourceBean? = null
     private var currentParseFlag: String = ""
@@ -125,8 +131,27 @@ class PlayUrlResolver(
     private var segmentedUrls: List<String> = emptyList()
 
     private val sniffTimeoutRunnable = Runnable {
+        val live = livePage
         cancelPending()
-        onStatus("视频嗅探超时，请尝试切换解析接口或线路", true)
+        onStatus(if (live) "未获取到直播流，请在菜单重试或切换线路" else "视频嗅探超时，请尝试切换解析接口或线路", true)
+    }
+
+    /** 每次选台重新加载频道页，不保存时效地址，也不走点播净化或本地代理。 */
+    fun resolveLivePage(page: String, restricted: () -> Unit) {
+        cancelPending()
+        livePage = true
+        onRestricted = restricted
+        currentWebUrl = page
+        currentWebHeaders = null
+        currentWebUserAgent = null
+        currentSourceBean = null
+        onStatus("正在获取直播流…", false)
+        try {
+            startWebViewSniff(page)
+        } catch (_: RuntimeException) {
+            cancelPending()
+            onStatus("无法启动系统 WebView，请检查系统组件", true)
+        }
     }
 
     /**
@@ -721,7 +746,7 @@ class PlayUrlResolver(
 
         val activity = hostActivityProvider()
         val ctx = activity ?: App.getInstance()
-        val useSysWebView = Hawk.get(HawkConfig.PARSE_WEBVIEW, true)
+        val useSysWebView = livePage || Hawk.get(HawkConfig.PARSE_WEBVIEW, true)
 
         if (sysWebView == null && xwalkWebView == null) {
             if (!useSysWebView && activity != null) {
@@ -749,8 +774,12 @@ class PlayUrlResolver(
     @SuppressLint("SetJavaScriptEnabled")
     private fun ensureWebViewInitialized(activity: Activity?, useSystem: Boolean) {
         val token = requestToken
+        val live = livePage
         val ctx = activity ?: App.getInstance()
-        val lp = if (Hawk.get(HawkConfig.DEBUG_OPEN, false)) {
+        val lp = if (live) {
+            // 直播官网常按可见播放器大小初始化，不能套用点播的 1px 视口。
+            ViewGroup.LayoutParams(960, 540)
+        } else if (Hawk.get(HawkConfig.DEBUG_OPEN, false)) {
             ViewGroup.LayoutParams(800, 400)
         } else {
             ViewGroup.LayoutParams(1, 1)
@@ -759,23 +788,56 @@ class PlayUrlResolver(
             if (sysWebView != null) return
             val wv = object : WebView(ctx) {
                 override fun dispatchKeyEvent(event: KeyEvent?): Boolean = false
+                override fun dispatchTouchEvent(event: MotionEvent): Boolean = !live && super.dispatchTouchEvent(event)
+            }
+            if (live) {
+                wv.alpha = 0f
+                wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+            val checkSchedule = live && CctvSchedule.channel(currentWebUrl) != null
+            var playlist: ResolvedPlayMedia? = null
+            var segmentRequested = false
+            if (live) {
+                // 央视在提示限播前也可能先请求主清单。等官网请求首片再交接，不能只凭清单判定能播。
+                // 只读取可见的限播提示，不读取账号、正文或网页传来的脚本，不猜测 HTTP 错误的原因。
+                scope.launch {
+                    while (token === requestToken) {
+                        delay(300)
+                        if (token !== requestToken) break
+                        wv.evaluateJavascript("""/(暂不支持播放该时段内容|当前时段暂不支持播放|本时段暂不提供网络直播)/.test(document.body && document.body.innerText || '')""") { result ->
+                            if (token !== requestToken) return@evaluateJavascript
+                            if (result == "true") {
+                                val notify = onRestricted
+                                cancelPending()
+                                notify?.invoke()
+                            } else if (segmentRequested) {
+                                val stream = playlist ?: return@evaluateJavascript
+                                cancelPending()
+                                onResolved(stream)
+                            }
+                        }
+                    }
+                }
             }
             wv.isFocusable = false
             wv.isFocusableInTouchMode = false
             wv.setBackgroundColor(Color.BLACK)
             activity?.addContentView(wv, lp)
             wv.settings.apply {
+                // 手机和电视都使用桌面网页布局，保持真实 WebView 的 Chromium 版本。
+                if (live) userAgentString = userAgentString.replace(Regex("\\([^)]*Android[^)]*\\)"), "(X11; Linux x86_64)")
+                    .replace(" Mobile Safari/", " Safari/")
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
-                allowFileAccess = true
-                allowContentAccess = true
+                allowFileAccess = !live
+                allowContentAccess = !live
                 mediaPlaybackRequiresUserGesture = false
                 blockNetworkImage = !Hawk.get(HawkConfig.DEBUG_OPEN, false)
                 useWideViewPort = true
                 loadWithOverviewMode = true
-                javaScriptCanOpenWindowsAutomatically = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                javaScriptCanOpenWindowsAutomatically = !live
+                mixedContentMode = if (live) WebSettings.MIXED_CONTENT_NEVER_ALLOW else WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 cacheMode = WebSettings.LOAD_DEFAULT
                 defaultTextEncodingName = "utf-8"
             }
@@ -801,8 +863,19 @@ class PlayUrlResolver(
                 }
             }
             wv.webViewClient = object : WebViewClient() {
+                @Suppress("OVERRIDE_DEPRECATION")
+                override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                    live && !url.startsWith("https://", ignoreCase = true)
+
                 override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-                    handler?.proceed()
+                    if (live) handler?.cancel() else handler?.proceed()
+                }
+
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                    if (live && token === requestToken && request.isForMainFrame) {
+                        cancelPending()
+                        onStatus("直播页加载失败，请检查网络或重试", true)
+                    }
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -812,6 +885,7 @@ class PlayUrlResolver(
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (token !== requestToken || url == "about:blank" || foundCount.get() != 0) return
+                    if (live) return
                     val clickJs = currentSourceBean?.clickSelector.orEmpty()
                     if (clickJs.isNotEmpty()) {
                         view?.loadUrl("javascript:$clickJs")
@@ -832,6 +906,30 @@ class PlayUrlResolver(
                         ) {
                             webHeaders[k] = v
                         }
+                    }
+                    if (live) {
+                        // 只取播放器真正请求的 HTTPS HLS，排除 URL 参数里的清单名、片头 MP4 和 TS 分片。
+                        if (token !== requestToken) return AdBlocker.createEmptyResource()
+                        if (request.url.scheme != "https") return AdBlocker.createEmptyResource()
+                        if (request.method != "GET" || request.url.userInfo != null) return null
+                        val path = request.url.path.orEmpty()
+                        if (checkSchedule && (path.endsWith(".ts", true) || path.endsWith(".m4s", true))) {
+                            mainHandler.post { if (token === requestToken && playlist != null) segmentRequested = true }
+                            return AdBlocker.createEmptyResource()
+                        }
+                        if (!path.endsWith(".m3u8", ignoreCase = true)) return null
+                        if (checkSchedule) {
+                            mainHandler.post {
+                                if (token === requestToken && playlist == null) playlist = ResolvedPlayMedia(reqUrl, webHeaders)
+                            }
+                            return null
+                        }
+                        mainHandler.post {
+                            if (token !== requestToken) return@post
+                            cancelPending()
+                            onResolved(ResolvedPlayMedia(reqUrl, webHeaders))
+                        }
+                        return AdBlocker.createEmptyResource()
                     }
                     return interceptSniffedResource(token, reqUrl, webHeaders)
                 }
@@ -1002,6 +1100,8 @@ class PlayUrlResolver(
     fun cancelPending(stopP2P: Boolean = false) {
         val previousToken = requestToken
         requestToken = Any()
+        livePage = false
+        onRestricted = null
         mainHandler.removeCallbacks(sniffTimeoutRunnable)
         activeJob?.cancel()
         scope.coroutineContext.cancelChildren()

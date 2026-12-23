@@ -96,7 +96,7 @@ TvBox/
         ├── api/
         │   ├── ApiConfig.java        # AES/Base64 解密、候选订阅解析与激活、爬虫/站点/解析接口及直播分组管理
         │   ├── ClanAddress.kt        # 本机及局域网 clan 地址、旧版目录引用、嵌套资源与路径编码
-        │   └── SubscriptionLoader.kt # IO 读取 HTTP、clan、本地文档，主 JAR 校验加载及 TXT/M3U 频道列表
+        │   └── SubscriptionLoader.kt # IO 读取 HTTP、clan、本地文档，主 JAR 校验加载及 TXT/M3U/JSON 频道列表
         ├── catvod/crawler/
         │   ├── JarLoader.java        # Java 爬虫 JAR 加载器（含主线程安全 Init.init 调用与 ExternalSpiderBridge）
         │   ├── JsLoader.java         # QuickJS 爬虫加载器
@@ -120,7 +120,8 @@ TvBox/
         │   └── AppEventBus.kt        # 全局协程 SharedFlow 事件总线（替代 EventBus）
         ├── player/
         │   ├── engine/
-        │   │   ├── ExoPlayerEngine.kt    # 全局共享单例 ExoPlayer（支持详情小窗 ↔ 全屏零黑屏无缝切换、多音轨/字幕轨道、6种缩放、SOCKS5 代理重试）
+        │   │   ├── ExoPlayerEngine.kt    # 共享播放器：小窗/全屏无缝切换、多音轨/字幕、6种缩放、SOCKS5 重试
+        │   │   ├── LiveQuality.kt        # 直播默认最高档，可自动或手选；换台清除视频覆盖，隔离点播
         │   │   ├── MediaCacheManager.kt  # 512MB SimpleCache + DefaultDataSource（同时支持在线 HTTP 与离线 file:// local_index.m3u8）
         │   │   ├── PlayUrlResolver.kt    # 统一播放地址解析管线（P2P / 迅雷磁力 / Spider playerContent / 4类 ParseBean / 无头 WebView 嗅探 / M3U8 去广告 / 代理端口自适应映射）
         │   │   └── PlaybackService.kt    # Media3 MediaSessionService 后台音频播放服务
@@ -149,13 +150,14 @@ TvBox/
             ├── image/TvBoxCoilLoader.kt  # 支持 DoH、@Referer/@Headers 防盗链、Base64 图片与 RGB_565 限流的 Coil 3 加载器
             ├── navigation/
             │   ├── AppRoutes.kt          # 路由及 NavSessionStore（VodInfo、直链参数、详情预热标题海报）
-            │   └── AppNavHost.kt         # 手机一级页 5 Tab；详情进缓存为二级页。非首页用 page，内部返回优先，手势提交才退栈
+            │   └── AppNavHost.kt         # 手机5 Tab，详情进缓存为二级页。非首页用page，内部返回优先，手势提交才退栈
             └── screens/                  # 全量 Compose 业务页面
-                ├── HomeScreen.kt / HomeBrowseViewModel.kt # 单站分页、筛选、目录、位置与焦点记忆；换配置或刷新失效
+                ├── TvHomeScreen.kt       # TV HOME：默认直播，与TV_VOD并列；记忆焦点，直进直播不等点播；src/tv/assets插画
+                ├── HomeScreen.kt / HomeBrowseViewModel.kt # 手机首页/TV点播左栏；单站分页、筛选、目录、位置及焦点记忆
                 ├── DetailScreen.kt       # 小窗/全屏、14s 超时与换源、横滑/选集墙、批量缓存
                 ├── VodPlayScreen.kt      # 独立全屏与小窗共用 VodPlaybackSession / EpisodeRequest
                 ├── NextEpisodePreload.kt # 片尾缓冲足时预读本地；空闲非计费网络仅同域直链预热，不解析或切源
-                ├── LivePlayScreen.kt     # 电视直播页（自动横屏沉浸、三栏分组/频道/EPG 抽屉、遥控器上下换台与数字键选台）
+                ├── LivePlayScreen.kt     # TV确定先显4秒信息栏再开台表，INFO刷新，返回收起；右上角台号，仅手机有键盘
                 ├── SearchScreen.kt       # 历史与热播词、聚搜（TV 6×6 键盘+4列结果；手机3列）
                 ├── FastSearchScreen.kt   # 按站点分栏快速聚搜页
                 ├── SearchResultsContent.kt # 普通与快速搜索共用，聚合同片后手动选源，失败不自动换站
@@ -164,9 +166,9 @@ TvBox/
                 ├── DownloadThreadSettings.kt # 设置与缓存页共用；任务启动/恢复读 Hawk
                 ├── OfflinePlaylist.kt    # 同站同片同线路按原序离线连播，前后集跳过缺损
                 ├── MobileMineScreen.kt   # 我的：历史/收藏/缓存、续看、订阅/网盘/推送/设置
-                ├── DriveScreen.kt        # 本地/WebDAV/Alist 媒体库浏览与同名外挂字幕自动挂载连播页
-                ├── ToolsScreens.kt       # HistoryScreen(观看历史)、CollectScreen(我的收藏)、PushScreen(直链磁力播放与远控二维码)、AppsScreen(本机应用)
-                └── SettingScreen.kt      # 全局设置中心（数据源/播放解码/界面个性化/网络DoH代理/本地备份恢复）
+                ├── DriveScreen.kt        # 本地/WebDAV/Alist、同名字幕和连播
+                ├── ToolsScreens.kt       # 历史、收藏、推送与应用
+                └── SettingScreen.kt      # 源、播放、界面、网络和备份恢复
 ```
 
 ---
@@ -176,7 +178,8 @@ TvBox/
 1. **首页启动与换源链路**：
    `AppNavHost` 共享 `SubscriptionViewModel`：启动、手输、历史、扫码和本地文件统一走 `SubscriptionLoader` ➔ IO 读取解密 ➔ `ApiConfig.loadConfig` 解析独立候选 ➔ 有主 JAR 时调用 `loadJar` ➔ `activate` 后保存地址与历史。取消或手动切换失败保留原配置。`HomeScreen` 观察配置实例及站点 key，每次 `getSort` / `getList` 用独立 LiveData，`observeForever` 与移除观察者配对；分类、推荐分阶段反馈，旧回调不得覆盖新站点。
    单文件用 `OpenDocument` 持久化只读授权。本机 `clan://localhost/路径` 与旧 `./`、`file://` 由用户授权后直接读主存储，配套资源用实际代理端口；局域网 `clan://主机:端口/路径` 走对端 `/file/`。配置内 `clan://目录/文件` 相对该服务根，`./` 相对配置目录；直播代理 ext 解码后也按原源解析。历史保留原始入口地址。
-   分类翻页只在成功后推进，18 秒超时或失败保留列表并重试原页。`TxtSubscribe` 仅接受有效 TXT/M3U 频道，拒绝 HLS 媒体/变体清单。独立直播可绕过点播启动，直播空态直达设置。
+   分类翻页成功才推进，18 秒超时重试原页。`TxtSubscribe` 读 TXT/M3U/JSON 内联 lives，拒绝 HLS 清单。`util/live/LiveChannelGuide.kt` 合并 `app/src/main/assets/live.json`、点播自带和独立直播，统一编号、同台合线，循环跳过未解锁组，数字直达先验密。
+   `web+https://` 选台由 `PlayUrlResolver` 用系统 WebView 取当次 HTTPS HLS 交 Media3，不存直链。切台、交接、离页撤销解析并核验代次与所有者。`util/live/CctvSchedule.kt` 查北京时间节目单；官网明确限播才提示，保留台号，节目交接重试。
 2. **搜索、详情与会话隔离**：
    普通、快速和详情换源共用 `searchSites`，5 并发、单站 12 秒、含排队 30 秒。只取消本批请求，禁止全局 `stopAll`。按配置、关键词、勾选站点及请求序号隔离；显式全不选不等于未设置。`getDetail` 用独立 LiveData 兼作请求标记；爬虫单次 12 秒、快速失败重试一次；3 秒提示换源、14 秒 UI 超时，切换和退出时撤销旧请求，读 Room 后复核代次。
    点播先在 IO 按 `buildTaskId(站点,影片,线路,原下标)` 查 Room，核验完成态、文件及 HLS 分片/KEY/MAP。命中直接内播 `file://`，沿用在线进度，不动代理；缺失或异常回退原解析。切集/离页撤销旧查询并核对所有者与代次。

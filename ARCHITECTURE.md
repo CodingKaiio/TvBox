@@ -44,10 +44,14 @@ flowchart TD
         SUB --> LOADER["SubscriptionLoader：网络、系统文档、clan 目录"]
         LOADER --> CONFIG["ApiConfig：解析候选配置、加载主 JAR、激活"]
         CONFIG --> S1
-        NAV --> S1["HomeScreen (主推荐、续看、TV 5列 / Mobile 3列) / SearchScreen / FastSearchScreen"]
+        NAV --> TVHOME["TV HOME · TvHomeScreen：直播 / 点播 / 常用功能"]
+        TVHOME -->|TV_VOD| S1["HomeScreen：TV 左分类 + 4 列点播 / Mobile 3 列首页"]
+        TVHOME -->|LIVE| S3
+        NAV -->|Mobile HOME| S1
+        NAV --> SEARCH["SearchScreen / FastSearchScreen"]
         NAV --> S2["DetailScreen (手机固定小窗+横滑选集 / TV 左右分栏+选集墙) / VodPlayScreen"]
         S2 --> PICKER["EpisodeSelector：小窗与全屏共享选集面板"]
-        NAV --> S3["LivePlayScreen (自动横屏沉浸 + 三栏分组/频道/EPG + 数字键选台)"]
+        NAV --> S3["LivePlayScreen (自动横屏沉浸 + 单列频道表 + 右上角台号 + 节目单)"]
         NAV --> S4["DownloadScreen (按剧集归档离线连播 + 实时下载队列) / MobileMineScreen (手机端个人中心)"]
         NAV --> S5["DriveScreen / HistoryScreen / CollectScreen / PushScreen / AppsScreen / SettingScreen"]
     end
@@ -106,7 +110,7 @@ com.quick.tvbox
 ├── player/
 │   ├── compose/                  # ComposeVideoPlayer 渲染、字幕与弹幕；VodPlayerControls 播控，EpisodeSelector 选集，VodPlayerOsd 全屏功能
 │   ├── danmu/                    # B 站 XML 弹幕解析器 (Parser)
-│   ├── engine/                   # 纯 Media3 核心引擎 (ExoPlayerEngine, MediaCacheManager, PlayUrlResolver, PlaybackService)
+│   ├── engine/                   # 纯 Media3 核心引擎 (ExoPlayerEngine, LiveQuality, MediaCacheManager, PlayUrlResolver, PlaybackService)
 │   ├── exo/                      # 自定义非标伪装 TS 容错 HLS 提取器与音轨命名 (MyHlsExtractorFactory, ExoTrackNameProvider)
 │   └── thirdparty/               # 外部第三方播放器调起封装 (MXPlayer, ReexPlayer, Kodi)
 ├── receiver/                     # 外部搜索/详情广播接收器 (SearchReceiver, DetailReceiver, CustomWebReceiver)
@@ -160,15 +164,23 @@ com.quick.tvbox
 
 ### 4.4 订阅切换与本地文件
 1. 首页、设置、手机「我的」共享导航宿主的 `SubscriptionViewModel`。手输、历史、推送和本地文件直接发起请求；后一次取消前一次。`SubscriptionLoader` 在 IO 线程读取、解密并创建独立的 `ApiConfig` 候选，按需校验、加载主 JAR。手动加载失败或取消不提交候选，保留已生效地址和历史。启动时网络不可用可回退到该地址的配置缓存；混合订阅启动时主 JAR 失败会提示降级。
-2. 激活后设置页直接显示站点及解析接口。首页按配置实例和站点 key 请求分类；`SourceViewModel` 为每次请求单独返回 LiveData，分类与推荐可先后到达。首页切换请求时移除旧观察者，分类和推荐各有 18 秒超时提示。
+2. 激活后设置页直接显示站点及解析接口。手机首页或电视点播页按配置实例和站点 key 请求分类；`SourceViewModel` 为每次请求单独返回 LiveData，分类与推荐可先后到达。切换请求时移除旧观察者，分类和推荐各有 18 秒超时提示。
 3. 「本地文件」使用系统 `OpenDocument` 持久化单文件授权；带同目录脚本、JAR 时使用「本地目录」或直接输入 `clan://localhost/TVBox/config.json`。本机未授权时由用户点「授权并加载」，返回后继续原请求。扫码推送本身不会触发系统授权。失败不替换生效配置。
    - `ClanAddress` 每次按原始订阅和实际代理端口建立解析上下文。入口 `clan://localhost/路径`、旧版 `./路径`、`file://路径` 映射到主存储，配置和直播列表在 IO 线程校验规范路径后直接读；关联资源走 `ControlManager` 当前端口的 `/file/`，不硬编码 9978。`clan://主机:端口/路径` 使用对端 HTTP 文件服务，不要求客户端拥有本机文件权限。
    - 解密后处理 JSON 字符串值与嵌套 `ext`。`clan://目录/文件` 以对应文件服务根目录为基准；`./` 和 `../` 相对当前配置目录；显式 IP 或带端口的主机单独解析。旧式直播 `proxy://...&ext=...` 在 URL/Base64 解码后复用原订阅的根，TXT / M3U 频道地址在验证前展开。网页文件管理器按路径段编码，避免 `+` 被解成空格。历史保留输入地址，不持久化点播源的临时代理端口。
-4. `TxtSubscribe` 区分 IPTV 列表与 HLS 媒体/多码率索引，跳过注释和空行，按分组和频道名聚合去重。设置页只保存有有效频道的地址；留空恢复内置直播。独立直播订阅可直接开机进入，不等待点播；失败可直达配置弹窗。TV 搜索与设置位置分别生效，手机推荐支持网格或横排。
+4. `TxtSubscribe` 区分 IPTV 列表与 HLS 媒体/多码率索引。独立直播 JSON 只取 `lives[].channels[].urls` 和分组、频道名，不激活点播源或加载 JAR。设置验证后才保存，留空只移除独立订阅。`ApiConfig` 逐项读取点播的内联组和外部直播表，`SubscriptionLoader` 在 IO 读取内置 `assets/live.json`、独立订阅和配置中的直播地址。外部地址去重且最多三份并发，按配置顺序合并；加载失败保留其他来源和原地址。后到的频道表按名称和当前线路衔接播放，不重启在播台。
+   - `web+https://` 标识频道页面，普通直链调用方式不变。`LivePlayScreen` 选台用独立 `PlayUrlResolver` 通过系统 WebView 加载页面，只接收实际 GET 的 HTTPS `.m3u8` 路径，携当次 UA、Referer、Origin 交给 Media3；不拼接订阅头、不保存临时直链、不走点播净化。网页禁用本地访问和混合内容，不忽略证书错误。20 秒超时，切台、交接播放器和离页均取消旧请求并销毁视图，回调核对令牌与播放所有者。TV 搜索与设置位置分别生效，手机推荐支持网格或横排。
+   - `LiveChannelGuide` 复制各表频道，内置台排在前，按首次出现统一编号；同名公开台及常规 CCTV 别名合并去重线路，直链在前，体育赛事和中文国际不同地区版分开。密码边界按原组对象隔离，未解锁台仅显示加密占位，连续换台跳过，数字直达先验密。单列选台，默认上/CH+ 加台、下/CH− 减台，首尾循环；回看键切上一个台。
+   - 遥控器 0–9 直接输入，右上角暂时代替时钟和网速逐位显示台号，不弹窗、不抢焦点。「数字 / 123」只显示 `---`，空置 3 秒收起。每次输入或退格都更新 `LiveNumberEntry`，按确定或停按 1.8 秒确认；返回或手动换台撤销旧计时。只有手机主动点按才提供触控键盘。
+   - 电视全屏由 `liveInfoAction` 处理确定与 INFO，输入台号优先。一般播放时确定先显示底栏、显示中再按打开台表；错误、限播时确定直达台表。换台、INFO、重选本台刷新独立的 4 秒计时，返回先收起。显示信息不切换播放器、不重新取流。手机保留单击选台、双击设置和原横幅计时。
+   - 央视官网即使限播也可能请求主清单。`PlayUrlResolver` 在等候首片时检查可见限播文案，只有页面明确提示才进入限播状态，超时和普通播放错误单独处理。`CctvSchedule` 在 IO 按央视页面标识取官方节目表，用北京时间与起止时间戳匹配当前和下一档。保留原台号，限播时在节目边界核对播放所有者和请求代次后重试原台，不把节目单当作恢复承诺；缺数据时显示未知，可手动重试。
+   - 直播页的网页取流与直链均显式传 `live = true`。`ExoPlayerEngine` 从 Media3 的 `Tracks` 筛出设备支持的非快进视频轨，`LiveQuality` 按像素、码率降序列出。默认最高优先，自动则清除视频覆盖交给 Media3；Hawk 仅记这两种偏好。手选档位校验播放所有者、媒体代次及候选轨，仅本次播放有效；切台、停播清除覆盖，不改音频、字幕或点播选轨。固定档报错时本次重试退回自动。信息栏只展示 `onVideoSizeChanged` 的实际画面尺寸，不拿候选轨、屏幕尺寸或缩放比例代替。
 5. 分类翻页和筛选按请求保留参数快照，成功才推进页码。失败或 18 秒超时保留已加载内容，手动重试原页；JSON 缺 `list` 视为失败，`list: []` 表示空页。推荐来源 `HOME_REC`（0 豆瓣、1 站点、2 最近观看）与历史条数 `HOME_NUM` 分开。广告规则在配置激活时一次替换，不修改下载中的遍历对象。
-6. `HomeBrowseViewModel` 只为当前首页条目的一份配置实例与站点保存分类、筛选、当前与直接父目录列表、分页请求及网格位置，深层路径仅存 ID。返回恢复滚动和 TV 海报焦点；换站、换配置或显式刷新重建站点状态，不把整页结果写入 Bundle。
+6. `HomeBrowseViewModel` 只为当前手机首页或电视点播条目的一份配置实例与站点保存分类、筛选、当前与直接父目录列表、分页请求及网格位置，深层路径仅存 ID。返回恢复滚动和 TV 海报焦点；换站、换配置或显式刷新重建站点状态，不把整页结果写入 Bundle。
 
-首页用同一纵向网格承载主推荐、续看、功能入口与海报。主推荐复用已加载的站点或热播列表，手机手动横滑，TV 右侧片单获焦时更新左侧推荐，确认才进详情。续看与最近观看复用 Room 历史，删除模式只作用于历史条目。搜索页仅从现有 `home_hot` 缓存提取热播片名。TV 方向键经过搜索框不会打开输入法，确认后才用 `TvAdaptiveDialog` 输入片名。
+仅电视注册 `TV_VOD`。`TvHomeScreen` 的直播与点播并列，默认聚焦直播，首页条目用 `rememberSaveable` 记住入口和已消费的直进直播设置。站点可在后台加载，但首页不创建点播列表，不等配置结果、不因其返回而跳转。插画仅打入 `src/tv/assets`，低配置模式改用图标。搜索、设置分别遵循顶栏位置偏好。手机仍在首页消费 `SubscriptionViewModel.autoEnterLive`，保留五个 Tab。
+
+电视点播左栏用确定切换分类，右侧显示主推荐、续看和 4 列海报或横排推荐，不放直播入口。手机仍为上方横向分类和 3 列海报或横排推荐。主推荐复用已加载的站点或热播列表，手机手动横滑，TV 右侧片单获焦时更新左侧推荐，确认才进详情。续看与最近观看复用 Room 历史，删除模式只作用于历史条目。搜索页仅从现有 `home_hot` 缓存提取热播片名。TV 方向键经过搜索框不会打开输入法，确认后才用 `TvAdaptiveDialog` 输入片名。
 
 ### 4.5 搜索、详情与播放会话
 1. 普通和快速搜索按导航条目缓存最近一次结果，配置实例、关键词、重试序号、搜源选择都必须匹配；返回只补搜未完成站点。`SearchHelper` 按订阅地址区分未配置与显式全不选。两页和详情换源共用 `searchSites`，最多并发 5 站，单站 12 秒、含排队 30 秒；取消仅作用于自己的 Call/Future，不用全局事件投递搜索结果。不响应中断的外部爬虫仍可能占用工作线程。

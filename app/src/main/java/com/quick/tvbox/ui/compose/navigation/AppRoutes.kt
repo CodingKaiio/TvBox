@@ -5,6 +5,7 @@ import com.quick.tvbox.bean.VodInfo
 
 object AppRoutes {
     const val HOME = "home"
+    const val TV_VOD = "tv_vod"
     const val DETAIL = "detail/{sourceKey}/{vodId}"
     const val VOD_PLAY = "vod_play"
     const val LIVE = "live"

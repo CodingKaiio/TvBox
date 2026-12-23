@@ -1,0 +1,47 @@
+{
+  "lives": [
+    {
+      "group": "直播",
+      "channels": [
+        {"name": "CCTV-1 综合", "urls": ["web+https://tv.cctv.com/live/cctv1/"]},
+        {"name": "CCTV-2 财经", "urls": ["web+https://tv.cctv.com/live/cctv2/"]},
+        {"name": "CCTV-3 综艺", "urls": ["web+https://tv.cctv.com/live/cctv3/"]},
+        {"name": "CCTV-4 中文国际（亚洲）", "urls": ["web+https://tv.cctv.com/live/cctv4/"]},
+        {"name": "CCTV-5 体育", "urls": ["web+https://tv.cctv.com/live/cctv5/"]},
+        {"name": "CCTV-6 电影", "urls": ["web+https://tv.cctv.com/live/cctv6/"]},
+        {"name": "CCTV-7 国防军事", "urls": ["web+https://tv.cctv.com/live/cctv7/"]},
+        {"name": "CCTV-8 电视剧", "urls": ["web+https://tv.cctv.com/live/cctv8/"]},
+        {"name": "CCTV-9 纪录", "urls": ["web+https://tv.cctv.com/live/cctvjilu/"]},
+        {"name": "CCTV-10 科教", "urls": ["web+https://tv.cctv.com/live/cctv10/"]},
+        {"name": "CCTV-11 戏曲", "urls": ["web+https://tv.cctv.com/live/cctv11/"]},
+        {"name": "CCTV-12 社会与法", "urls": ["web+https://tv.cctv.com/live/cctv12/"]},
+        {"name": "CCTV-13 新闻", "urls": ["web+https://tv.cctv.com/live/cctv13/"]},
+        {"name": "CCTV-14 少儿", "urls": ["web+https://tv.cctv.com/live/cctvchild/"]},
+        {"name": "CCTV-15 音乐", "urls": ["web+https://tv.cctv.com/live/cctv15/"]},
+        {"name": "CCTV-16 奥林匹克", "urls": ["web+https://tv.cctv.com/live/cctv16/"]},
+        {"name": "CCTV-17 农业农村", "urls": ["web+https://tv.cctv.com/live/cctv17/"]},
+        {"name": "CCTV-5+ 体育赛事", "urls": ["web+https://tv.cctv.com/live/cctv5plus/"]},
+        {"name": "CCTV-4 中文国际（欧洲）", "urls": ["web+https://tv.cctv.com/live/cctveurope/index.shtml"]},
+        {"name": "CCTV-4 中文国际（美洲）", "urls": ["web+https://tv.cctv.com/live/cctvamerica/"]},
+        {"name": "江苏卫视", "urls": ["web+https://live.jstv.com/"]},
+        {"name": "成都影视文艺", "urls": ["web+https://www.cditv.cn/web/show/4845-560.html"]},
+        {"name": "山东综艺", "urls": ["web+https://v.iqilu.com/live/zypd/"]},
+        {"name": "山东卫视", "urls": ["web+https://v.iqilu.com/live/sdtv/"]},
+        {"name": "山东少儿", "urls": ["web+https://v.iqilu.com/live/sepd/"]},
+        {"name": "山东文旅", "urls": ["web+https://v.iqilu.com/live/yspd/"]},
+        {"name": "成都少儿", "urls": ["web+https://www.cditv.cn/web/show/4845-558.html"]},
+        {"name": "CGTN 纪录", "urls": ["web+https://www.cgtn.com/channel/documentary"]},
+        {"name": "CGTN 英语", "urls": ["web+https://www.cgtn.com/tv"]},
+        {"name": "CCTV+ 新闻现场 1", "urls": ["web+https://www.cctvplus.com/live/channel1.shtml"]},
+        {"name": "CCTV+ 新闻现场 2", "urls": ["web+https://www.cctvplus.com/live/channel2.shtml"]},
+        {"name": "南京文旅纪录", "urls": ["web+https://www.nbs.cn/live/?id=110093"]},
+        {"name": "南京十八生活", "urls": ["web+https://www.nbs.cn/live/?id=110094"]},
+        {"name": "南京新闻综合", "urls": ["web+https://www.nbs.cn/live/?id=109152"]},
+        {"name": "南京教育科技", "urls": ["web+https://www.nbs.cn/live/?id=109153"]},
+        {"name": "成都都市生活", "urls": ["web+https://www.cditv.cn/web/show/4845-561.html"]},
+        {"name": "兰州文旅", "urls": ["web+https://www.lzr.com.cn/folder25/folder26/folder30/"]},
+        {"name": "兰州新闻综合", "urls": ["web+https://www.lzr.com.cn/folder25/folder26/folder28/"]}
+      ]
+    }
+  ]
+}
